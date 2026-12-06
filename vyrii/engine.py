@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import requests
+from contextlib import contextmanager as _contextmanager
 
 BACKEND_OLLAMA = "ollama"
 BACKEND_OPENAI = "openai"
@@ -106,7 +107,7 @@ def _clean_messages(messages: list[dict]) -> list[dict]:
         role = m.get("role", "")
         content = m.get("content", "")
         images = [x for x in (m.get("images") or []) if isinstance(x, str) and x]
-        # Gradio 6 may return content as a list of blocks: [{"type":"text","text":"..."}]
+        # content may be a list of blocks (OpenAI style): [{"type":"text","text":"..."}, image_url…]
         if isinstance(content, list):
             parts = []
             for item in content:
@@ -202,6 +203,84 @@ def stream_chat(
         yield from _stream_ollama(clean, model, base_url, num_ctx, thinking, timeout, options, raise_errors)
 
 
+class _StopSession:
+    """A requests session whose sockets the page's Stop can cut (live.StopSignal).
+
+    A model may not answer for a minute while it reads a long prompt on a CPU,
+    and until its first token there is no response object to close: Stop shuts
+    the socket down, the blocked read fails at once and Ollama, its client gone,
+    stops reading. One session per call (as requests.post), closed after it.
+    """
+
+    def __init__(self):
+        import socket
+        from requests.adapters import HTTPAdapter
+        from urllib3.connection import HTTPConnection, HTTPSConnection
+        from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+        from . import live
+
+        closers = self._closers = []
+
+        def track(conn):
+            def close():
+                sock = getattr(conn, "sock", None)
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            closers.append(close)
+            live.opened(close)
+
+        class _Conn(HTTPConnection):
+            def connect(self):
+                super().connect()
+                track(self)
+
+        class _SConn(HTTPSConnection):
+            def connect(self):
+                super().connect()
+                track(self)
+
+        class _Pool(HTTPConnectionPool):
+            ConnectionCls = _Conn
+
+        class _SPool(HTTPSConnectionPool):
+            ConnectionCls = _SConn
+
+        class _Adapter(HTTPAdapter):
+            def init_poolmanager(self, *a, **kw):
+                super().init_poolmanager(*a, **kw)
+                self.poolmanager.pool_classes_by_scheme = {"http": _Pool, "https": _SPool}
+
+        self.session = requests.Session()
+        self.session.mount("http://", _Adapter())
+        self.session.mount("https://", _Adapter())
+
+    def __enter__(self):
+        return self.session
+
+    def __exit__(self, *exc):
+        from . import live
+        for close in self._closers:
+            live.closed(close)
+        self.session.close()
+        return False
+
+
+@_contextmanager
+def _open_stream(url: str, payload: dict, timeout):
+    """POST a streaming model request. Inside a run the page can stop
+    (live.capture(stop=...)) through _StopSession; otherwise plain requests.post."""
+    from . import live
+    if not live.can_stop():
+        with requests.post(url, json=payload, stream=True, timeout=timeout) as resp:
+            yield resp
+        return
+    with _StopSession() as http, http.post(url, json=payload, stream=True, timeout=timeout) as resp:
+        yield resp
+
+
 def _stream_ollama(clean, model, base_url, num_ctx, thinking=False, timeout=180,
                     options=None, raise_errors=False):
     url = f"{base_url}/api/chat"
@@ -214,7 +293,7 @@ def _stream_ollama(clean, model, base_url, num_ctx, thinking=False, timeout=180,
     if thinking:
         payload["think"] = True
     try:
-        with requests.post(url, json=payload, stream=True, timeout=timeout) as resp:
+        with _open_stream(url, payload, timeout) as resp:
             resp.raise_for_status()
             in_think = False
             for raw in resp.iter_lines():
@@ -257,7 +336,7 @@ def _stream_openai(clean, model, base_url, timeout=180, options=None, raise_erro
             payload["max_tokens"] = o.pop("num_predict")
         payload.update(o)
     try:
-        with requests.post(url, json=payload, stream=True, timeout=timeout) as resp:
+        with _open_stream(url, payload, timeout) as resp:
             resp.raise_for_status()
             for raw in resp.iter_lines():
                 if not raw:
@@ -294,12 +373,16 @@ def complete(
     raise_errors: bool = False,
 ) -> str:
     """Single response as one string. The chunks also go to the live listeners of
-    this thread (vyrii/live.py), so a tool tab can show the answer as it grows."""
+    this thread (vyrii/live.py), so a tool tab can show the answer as it grows.
+    Raises live.Cancelled when the run was stopped (the page's Stop)."""
     from . import live
+    live.check()                      # Stop pressed between two calls: no new one
     live.start()
     parts = []
     for chunk in stream_chat(messages, model, base_url, num_ctx, backend, timeout=timeout,
                              options=options, raise_errors=raise_errors):
+        live.check()                  # Stop: the cut connection's error is not an answer
         parts.append(chunk)
         live.token(chunk)
+    live.check()
     return "".join(parts)

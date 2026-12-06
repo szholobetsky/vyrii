@@ -60,6 +60,12 @@ async function doLogin() {
     _hideLoginOverlay();
     loadModels();
     loadSettings();
+    // what the page loaded at its start got 401 before the login (the password lives in sessionStorage:
+    // every new tab / window starts without it) — the External Tools bar stayed empty until Settings was opened
+    loadTools();
+    loadThemes();
+    waLoadEngines();
+    checkExposure();
   } catch (e) {
     errEl.style.display = 'block';
   }
@@ -86,13 +92,16 @@ const state = {
   pendingAtt:  [],    // attachments of the message being written
   attUploads:  0,     // uploads still running
   chatId:      null,  // DB chat id (null = not yet saved)
+  chatDocs:    [],    // the chat's documents: .md paths under ~/.vyrii (history.db chat_docs)
   toolCtx:     {},    // result element id -> full context of the last run
   toolRaw:     {},    // result element id -> the markdown it was rendered from
   fileViewRaw: '',    // raw content of currently viewed file
   selectedFile: null,
   showThinking: false,
-  smartCtx: true,
-  fixedCtx: 4096,
+  // context size of the chat: empty = auto (grows with the conversation), a number =
+  // reserved for the whole answer too (a long program needs it before it starts)
+  smartCtx: !_savedCtx(),
+  fixedCtx: _savedCtx() || 4096,
   incognito: false,
   rolePrompt: null,   // selected role's system prompt for this chat, null if none
   roleName:   null,   // its display name, for the active-role label
@@ -112,6 +121,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   applyLang(state.lang);
   loadThemes();
   setupTabNav();
+  updateCtxIndicator();
   loadTools();
   waLoadEngines();
   checkExposure();
@@ -206,6 +216,10 @@ function applyLang(l) {
   // get touched by the loop above and would otherwise stay frozen in whatever
   // language was active when the role was picked.
   if (state.roleName) _showActiveRoleLabel(state.roleName);
+
+  // khors's drawer (when open) follows the language too, its tooltips included
+  if (window.Khors && Khors.setLang) Khors.setLang(l);
+  if (typeof _chatDocChanged === 'function') _chatDocChanged();   // the line under the chat
 }
 
 function t(key) {
@@ -467,8 +481,9 @@ function md(text) {
   // Step 2 — escape ALL HTML entities in remaining text (prevents <tag> injection)
   s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  // Step 3 — inline code
-  s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${escHtml(c)}</code>`);
+  // Step 3 — inline code. Step 2 has escaped it already: escaping again showed
+  // `<form>` as the text "&lt;form&gt;" (&lt; -> &amp;lt;).
+  s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
 
   // Step 4 — bold / italic
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
@@ -696,11 +711,12 @@ function copyResult(id) {
 // ("token"; "start" = a new model call), the flow's progress lines ("log") and,
 // at the end, the usual JSON ("done"). The result box grows with the answer;
 // the caller gets the same `data` as from res.json() and renders it as before.
-async function streamJson(url, body, liveId) {
+async function streamJson(url, body, liveId, signal) {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...body, stream: true }),
+    signal,
   });
   if (!(res.headers.get('content-type') || '').includes('event-stream')) {
     try { return await res.json(); } catch { return { error: `HTTP ${res.status}` }; }
@@ -711,8 +727,13 @@ async function streamJson(url, body, liveId) {
     timer = null;
     if (!el) return;
     const tail = log.split('\n').filter(l => l.trim()).slice(-4).join('\n');
+    // a thinking model's <think>…</think> is not the answer: not shown, only "thinking…"
+    const thinking = /<think>(?![\s\S]*<\/think>)/i.test(text);
+    const shown = text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
     el.innerHTML = (tail ? `<div class="live-log">${escHtml(tail)}</div>` : '')
-      + (text ? md(text) : '') + '<span class="cursor-blink"></span>';
+      + (shown ? md(shown) : '')
+      + (thinking ? `<div class="placeholder-text">${escHtml(t('live_thinking'))}</div>` : '')
+      + '<span class="cursor-blink"></span>';
     if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
   };
   const later = () => { if (!timer) timer = setTimeout(paint, 80); };
@@ -806,10 +827,26 @@ function chatKeyDown(e) {
   // Enter alone → new line (default textarea behaviour, no override needed)
 }
 
+function _savedCtx() {
+  try { return +localStorage.getItem('ctx') || 0; } catch (e) { return 0; }
+}
+
+// the field is always there: a number fixes the size, an empty field means auto
+function setCtxSize(value) {
+  const n = Math.round(+value || 0);
+  state.smartCtx = n < 1024;
+  if (!state.smartCtx) state.fixedCtx = n;
+  try { localStorage.setItem('ctx', state.smartCtx ? '' : String(n)); } catch (e) { /* not kept */ }
+  updateCtxIndicator();
+  _chatDocChanged();
+}
+
 function updateCtxIndicator() {
   const el = document.getElementById('ctx-indicator');
   if (!el) return;
-  const total = state.chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0);
+  let total = state.chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0);
+  const note = document.getElementById('chat-doc-note');
+  if (window.Khors && state.khorsInChat && Khors.isOpen() && note && !note.classList.contains('too-big')) total += Khors.text().length;
   const tokens = Math.max(1, Math.round(total / 3));
   if (state.smartCtx) {
     let ctx = 2048;
@@ -819,12 +856,11 @@ function updateCtxIndicator() {
     el.textContent = `~${tokens} / ${state.fixedCtx} fixed`;
   }
   const inp = document.getElementById('ctx-fixed-input');
-  if (inp) inp.style.display = state.smartCtx ? 'none' : '';
+  if (inp && document.activeElement !== inp) inp.value = state.smartCtx ? '' : state.fixedCtx;
 }
 
 function toggleCtxMode() {
-  state.smartCtx = !state.smartCtx;
-  updateCtxIndicator();
+  setCtxSize(state.smartCtx ? state.fixedCtx : 0);
 }
 
 function toggleIncognito(on) {
@@ -843,6 +879,9 @@ function newChat() {
   state.pendingAtt   = [];
   renderPendingAtt();
   state.chatId     = null;
+  state.chatDocs   = [];
+  _khorsDocBtn();
+  _khorsMenuClose();
   state.rolePrompt = null;
   state.roleName   = null;
   _showRolePicker();
@@ -948,6 +987,8 @@ async function loadHistoryChat(chatId) {
       return msg;
     });
     state.chatId       = chatId;
+    state.chatDocs     = data.docs || [];
+    _khorsDocBtn();
     state.rolePrompt   = rolePrompt;
     state.roleName     = null;
     _hideRolePicker();
@@ -1016,7 +1057,8 @@ function renderChatMessages() {
           <div class="msg-copy-group">
             <button class="msg-copy" onclick="copyMsgRaw(${i})" title="${t('copy_raw')}">MD</button>
             <button class="msg-copy" onclick="downloadMsgMd(${i})" title="${t('download_md')}">&#128190;</button>
-            <button class="msg-copy" onclick="copyMsgFmt(${i})" title="${t('copy_fmt')}">&#128203;</button>${
+            <button class="msg-copy" onclick="copyMsgFmt(${i})" title="${t('copy_fmt')}">&#128203;</button>
+            <button class="msg-copy" onclick="khorsInsertMsg(${i})" title="Into the document, at its cursor">&#8594;&#128196;</button>${
               !isUser ? `<button class="msg-copy msg-retry" onclick="retryMsg(${i})" title="${t('retry_msg')}">&#x21bb;</button>` : ''}
             <button class="msg-copy msg-delete" onclick="deleteMsg(${i})" title="${t('delete_msg')}">&#128465;</button>
           </div>
@@ -1054,6 +1096,14 @@ async function _histEnsureChat(title) {
     });
     state.chatId = (await res.json()).id ?? null;
   } catch { /* offline or API-only mode without DB */ }
+  // documents linked before the chat was saved (e.g. made in incognito, then incognito off)
+  if (state.chatId && !state.incognito) {
+    for (const path of state.chatDocs) {
+      fetch(`/vyrii/history/chats/${state.chatId}/docs`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+      }).catch(() => {});
+    }
+  }
 }
 
 async function _histSaveMsg(role, content, meta = null) {
@@ -1143,9 +1193,12 @@ async function sendChat() {
   const toSend = state.chatMessages.slice(0, -1).map(m => m.meta?.attachments?.length
     ? { role: m.role, content: m.content, attachments: m.meta.attachments.map(a => a.path) }
     : { role: m.role, content: m.content });
+  const doc = _chatDoc(toSend.reduce((s, m) => s + (m.content?.length || 0), 0) + (state.rolePrompt || '').length);
+  if (doc && doc.fits) _withChatDoc(toSend, doc);
+  _chatDocNote(doc);
   if (state.rolePrompt) {
     // Prepended before the server applies autocut, so the role's `first`
-    // budget reservation actually protects it (same as the Gradio side).
+    // budget reservation actually protects it.
     toSend.unshift({ role: 'system', content: state.rolePrompt });
   }
   // Once a message goes out, the "pick a role" moment has passed for this chat.
@@ -1797,6 +1850,9 @@ async function runScan() {
     return;
   }
   setResultLoading('sc-result');
+  const runId = _newRunId();
+  _scanRun = { id: runId, ctrl: new AbortController() };
+  _scanButtons(true);
   try {
     const data = await streamJson('/vyrii/scan', {
         path,
@@ -1808,11 +1864,51 @@ async function runScan() {
         ext:     document.getElementById('sc-ext').value.trim(),
         mode,
         model:   getModel(),
-      }, 'sc-result');
-    setResult('sc-result', data.result ?? data.error ?? t('api_error'));
+        run_id:  runId,
+      }, 'sc-result', _scanRun.ctrl.signal);
+    let out = data.result ?? data.error ?? t('api_error');
+    if (data.stopped) out = `*${t('sc_stopped')}*` + (data.result ? '\n\n' + data.result : '');
+    setResult('sc-result', out);
     _setToolCtx('sc-result', data.context || '');
   } catch (e) {
-    setResult('sc-result', t('error_prefix') + e.message);
+    // the server did not answer in time after Stop: the run is cut there anyway
+    setResult('sc-result', e.name === 'AbortError' ? `*${t('sc_stopped')}*` : t('error_prefix') + e.message);
+  } finally {
+    if (_scanRun && _scanRun.id === runId) _scanRun = null;
+    _scanButtons(false);
+  }
+}
+
+// Stop: the server cuts the model call in progress at once (also while the model is
+// still reading the prompt) and answers with the summaries made so far; if no answer
+// comes within 5 s, the page stops waiting.
+let _scanRun = null;
+
+function _newRunId() {
+  // crypto.randomUUID needs a secure context (https / localhost) — vyrii may be on http://<ip>
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function _scanButtons(running) {
+  const run = document.getElementById('sc-run'), stop = document.getElementById('sc-stop');
+  if (run)  run.style.display  = running ? 'none' : '';
+  if (stop) { stop.style.display = running ? '' : 'none'; stop.disabled = false; }
+}
+
+async function stopScan() {
+  const run = _scanRun;
+  if (!run) return;
+  const btn = document.getElementById('sc-stop');
+  if (btn) btn.disabled = true;
+  setTimeout(() => { if (_scanRun === run) run.ctrl.abort(); }, 5000);
+  try {
+    await fetch('/vyrii/run/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_id: run.id }),
+    });
+  } catch (e) {
+    run.ctrl.abort();
   }
 }
 
@@ -1975,6 +2071,8 @@ function showFileInfo(info) {
        <button class="btn btn-ghost btn-sm" onclick="gitForm('checkout')" data-i18n="git_checkout_btn">Checkout</button>` : ''}`;
   const actionBtns = isFile
     ? `<button class="btn btn-ghost btn-sm" onclick="viewFile('${escapedPath}')" data-i18n="view">View</button>
+       ${/\.(md|markdown|txt)$/i.test(info.path) ? `<button class="btn btn-primary btn-sm" onclick="khorsOpen('${escapedPath}')">✎ Edit</button>
+       <button class="btn btn-ghost btn-sm" onclick="khorsAttachToChat('${escapedPath}')" title="Link this document to the current chat: Chat → ✎ Documents opens it">📎 To chat</button>` : ''}
        ${isZip ? `<button class="btn btn-primary btn-sm" onclick="unzipFile('${escapedPath}')" data-i18n="unzip_btn">Unzip</button>` : ''}
        <button class="btn btn-ghost btn-sm" onclick="fileScan('${escapedPath}')" data-i18n="scan_btn">Scan</button>
        <button class="btn btn-ghost btn-sm" onclick="ontologyGoTo('${escapedPath}')" data-i18n="tab_ontology">Ontology</button>`
@@ -2389,9 +2487,7 @@ async function glossaryShowTerm(term) {
     const defs  = (data.definitions || []).map(d => `<li>${escHtml(d)}</li>`).join('') || '<li><em>none</em></li>';
     const facts = (data.facts || []).map(f => `<li>${escHtml(f)}</li>`).join('') || '<li><em>none</em></li>';
     // Full wiki-style navigation: each LINK: entry is a real clickable button
-    // that re-runs glossaryShowTerm() for that other term — simple direct JS
-    // call here, unlike the Gradio port which needs a hidden-textbox bridge
-    // since gr.HTML has no native link-click event.
+    // that re-runs glossaryShowTerm() for that other term.
     const links = (data.links || []).map(l =>
       `<button class="btn btn-ghost btn-sm" onclick="glossaryShowTerm('${l.replace(/'/g, "\\'")}')">${escHtml(l)}</button>`
     ).join(' ') || '<em>none</em>';
@@ -2841,7 +2937,7 @@ async function saveAuth() {
   }
 }
 
-// ── external tools bar (same config.json "external_tools" as Gradio) ──
+// ── external tools bar (config.json "external_tools") ──
 
 function _toolsBarHtml(tools) {
   // the machine vyrii was opened on (a headless mini-PC seen from a laptop), not this one
@@ -3069,6 +3165,201 @@ async function sysShutdown() {
 }
 
 // the folder the person stands on: a selected folder, or the folder of a selected file
+// khors: the md editor drawer (the khors package's Blueprint at /khors; documents in ~/.vyrii)
+function khorsOpen(path) {
+  if (!window.Khors) { showToast('khors is not installed (pip install khors)'); return; }
+  state.khorsInChat = false;
+  Khors.open({ path, base: '/khors', lang: state.lang, model: getModel(), onSaved: () => refreshFiles() })
+    .then(_chatDocChanged);
+}
+
+// ── the chat's documents (khors's drawer beside the chat, a split screen) ──
+// A chat holds any number of .md documents (history.db chat_docs: a link to a file under ~/.vyrii; the
+// file's text never goes into the chat). "✎ Document" lists them and "+ New document"; a document is linked
+// when it is first saved; Files → "📎 To chat" links any .md. The drawer's model reads the chat's last
+// messages as background — what it writes goes into the document, never into the chat.
+const KHORS_DOCS_DIR = 'documents/';
+
+function _khorsCtx() {
+  return state.chatMessages
+    .filter(m => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && !(m.meta && m.meta.kind))
+    .map(m => ({ role: m.role, content: m.content.replace(/<think>[\s\S]*?<\/think>/gi, '') }));
+}
+
+function _khorsDocBtn() {
+  const b = document.getElementById('btn-khors-docs');
+  if (b) b.textContent = state.chatDocs.length ? `✎ Documents (${state.chatDocs.length})` : '✎ Document';
+}
+
+async function _khorsLinkServer(path, method) {
+  if (state.incognito) return;
+  if (!state.chatId && method === 'POST') await _histEnsureChat('📄 ' + path.split('/').pop());
+  if (!state.chatId) return;
+  try {
+    const r = await fetch(`/vyrii/history/chats/${state.chatId}/docs`, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+    });
+    const d = await r.json();
+    if (d.error) showToast(d.error);
+  } catch { /* best-effort, as the messages */ }
+}
+
+// link a document to the current chat (idempotent)
+async function khorsLinkDoc(path) {
+  if (!/\.(md|markdown|txt)$/i.test(path || '')) return;
+  if (!state.chatDocs.includes(path)) { state.chatDocs.push(path); _khorsDocBtn(); }
+  await _khorsLinkServer(path, 'POST');
+}
+
+async function khorsUnlinkDoc(path) {
+  state.chatDocs = state.chatDocs.filter(p => p !== path);
+  _khorsDocBtn();
+  await _khorsLinkServer(path, 'DELETE');
+}
+
+// open a document of the chat (or a new one: path omitted) in the drawer beside the chat
+function khorsChatOpen(path, then) {
+  if (!window.Khors) { showToast('khors is not installed (pip install khors)'); return; }
+  _khorsMenuClose();
+  if (!path) {
+    const d = new Date(), z = n => String(n).padStart(2, '0');
+    path = `${KHORS_DOCS_DIR}document-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-`
+         + `${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.md`;
+  }
+  if (Khors.isOpen() && Khors.path() === path) { state.khorsInChat = true; _chatDocChanged(); if (then) then(); return; }
+  Khors.open({
+    path, base: '/khors', lang: state.lang, model: getModel, push: true, context: _khorsCtx,
+    onSaved: p => { khorsLinkDoc(p); if (state.filesLoaded) refreshFiles(); },
+    onChange: _chatDocChanged,
+    onClose: () => { state.khorsInChat = false; _chatDocChanged(); },
+  }).then(() => { state.khorsInChat = Khors.isOpen(); _chatDocChanged(); if (then) then(); });
+}
+
+// ── the open document in the chat's requests (as 1bcoder's /watch) ──
+// While khors's drawer is open beside the chat, every request carries the document's text as it is in the
+// editor then (saved or not), in front of the last user message — in that same message (two user messages in a
+// row break some chat templates). It is never stored: not in state.chatMessages, not in history.db, so no old
+// copies pile up. A document over half the context is not sent; the line under the chat says so.
+// The context: the field when fixed; in auto the smart context of the conversation itself (engine.smart_ctx:
+// 2048, + 2048 while the text fills 70 %) — without the document, else the window would grow to hold any size.
+const CHAT_DOC_SHARE = 0.5;
+const CTX_START = 2048, CTX_STEP = 2048, CTX_FILL = 0.7;          // as engine.py
+
+function _smartCtxFor(chars) {
+  const tokens = Math.round(chars / 3);
+  let ctx = CTX_START;
+  while (tokens >= ctx * CTX_FILL) ctx += CTX_STEP;
+  return ctx;
+}
+
+// {path, text, tokens, ctx, fits} of the document open beside the chat, or null;
+// chars: the conversation the request carries (the chat so far, the role, the question being typed)
+function _chatDoc(chars) {
+  if (!window.Khors || !state.khorsInChat || !Khors.isOpen()) return null;
+  const text = Khors.text();
+  const tokens = Math.max(1, Math.round(text.length / 3));          // as the ctx indicator and smart_ctx count
+  const ctx = state.smartCtx ? _smartCtxFor(chars) : state.fixedCtx;
+  return { path: Khors.path() || '', text, tokens, ctx, fits: tokens <= ctx * CHAT_DOC_SHARE };
+}
+
+// what the next request would carry besides the document: the chat, the role and the typed question
+function _chatChars() {
+  const input = document.getElementById('chat-input');
+  return state.chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0)
+    + (state.rolePrompt || '').length + (input ? input.value.length : 0);
+}
+
+function _withChatDoc(messages, doc) {
+  const fence = doc.text.includes('```') ? '~~~~' : '```';
+  const block = `[The document open beside this chat: ${doc.path || 'not saved yet'} — its current text, `
+    + `sent again with every message. The user may ask about it.]\n${fence}markdown\n${doc.text}`
+    + `${doc.text.endsWith('\n') ? '' : '\n'}${fence}`;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user' && typeof messages[i].content === 'string') {
+      messages[i] = { ...messages[i], content: block + '\n\n' + messages[i].content };
+      return;
+    }
+  }
+  messages.push({ role: 'user', content: block });
+}
+
+// the line under the chat: the document goes with the messages, or it is too big for the context
+function _chatDocNote(doc) {
+  const el = document.getElementById('chat-doc-note');
+  if (!el) return;
+  if (!doc) { el.style.display = 'none'; return; }
+  const name = (doc.path || t('chat_doc_unsaved')).split('/').pop();
+  const vars = { name, n: doc.tokens, ctx: doc.ctx + (state.smartCtx ? ' ' + t('chat_doc_auto') : '') };
+  let s = t(doc.fits ? 'chat_doc_in' : 'chat_doc_big');
+  for (const [k, v] of Object.entries(vars)) s = s.replace('{' + k + '}', v);
+  el.textContent = '📄 ' + s;
+  el.classList.toggle('too-big', !doc.fits);
+  el.style.display = '';
+}
+
+let _chatDocTimer = null;
+function _chatDocChanged() {
+  clearTimeout(_chatDocTimer);
+  _chatDocTimer = setTimeout(() => { _chatDocNote(_chatDoc(_chatChars())); updateCtxIndicator(); }, 400);
+}
+
+// "✎ Document": no documents yet → a new one; else the list of the chat's documents + "New document"
+function khorsChat() {
+  if (!window.Khors) { showToast('khors is not installed (pip install khors)'); return; }
+  if (!state.chatDocs.length) { khorsChatOpen(); return; }
+  const btn = document.getElementById('btn-khors-docs');
+  let menu = document.getElementById('khors-doc-menu');
+  if (menu) { _khorsMenuClose(); return; }
+  menu = document.createElement('div');
+  menu.id = 'khors-doc-menu';
+  menu.className = 'khors-doc-menu';
+  const open = Khors.isOpen() ? Khors.path() : '';
+  menu.innerHTML = state.chatDocs.map((p, i) => `
+    <div class="kdm-row${p === open ? ' kdm-open' : ''}">
+      <button class="kdm-doc" data-i="${i}" title="${escHtml(p)}">📄 ${escHtml(p.split('/').pop())}</button>
+      <button class="kdm-x" data-x="${i}" title="Take it off this chat (the file stays)">×</button>
+    </div>`).join('') + '<button class="kdm-new">＋ New document</button>';
+  menu.addEventListener('click', e => {
+    const d = e.target.closest('[data-i]'), x = e.target.closest('[data-x]');
+    if (d) khorsChatOpen(state.chatDocs[+d.dataset.i]);
+    else if (x) { khorsUnlinkDoc(state.chatDocs[+x.dataset.x]); _khorsMenuClose(); }
+    else if (e.target.closest('.kdm-new')) khorsChatOpen();
+  });
+  document.body.appendChild(menu);
+  const r = btn.getBoundingClientRect();
+  menu.style.top = (r.bottom + 4) + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  setTimeout(() => document.addEventListener('click', _khorsMenuOutside), 0);
+}
+function _khorsMenuOutside(e) {
+  if (!e.target.closest('#khors-doc-menu') && !e.target.closest('#btn-khors-docs')) _khorsMenuClose();
+}
+function _khorsMenuClose() {
+  document.getElementById('khors-doc-menu')?.remove();
+  document.removeEventListener('click', _khorsMenuOutside);
+}
+
+// Files → "📎 To chat": the document belongs to the current chat from now on
+async function khorsAttachToChat(path) {
+  await khorsLinkDoc(path);
+  showToast(state.incognito ? '📎 Linked for this session (incognito: not saved)' : '📎 Linked to the current chat — Chat → ✎ Documents');
+}
+
+// a chat answer into the document at its cursor (opens the drawer when it is closed)
+function khorsInsertMsg(i) {
+  const msg = state.chatMessages[i];
+  if (!msg || typeof msg.content !== 'string') return;
+  const text = msg.content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const put = () => { if (!Khors.insert(text)) showToast('The document is busy (a proposal is open)'); };
+  if (Khors.isOpen()) put();
+  else khorsChatOpen(state.chatDocs[state.chatDocs.length - 1], put);   // the chat's last document, else a new one
+}
+
+function khorsNew() {
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  khorsOpen(`${_filesDir()}document-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.md`);
+}
+
 function _filesDir() {
   const p = state.currentFilePath || '';
   if (!p || p.endsWith('/')) return p;

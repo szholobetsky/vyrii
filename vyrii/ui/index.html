@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css">
+<link rel="stylesheet" href="/khors/static/khors.css">
 <link rel="stylesheet" id="theme-link" href="themes/ocean.css">
 </head>
 <body>
@@ -159,8 +160,8 @@
   <!-- ═══════════════════ CONTENT ═══════════════════ -->
   <main class="content">
 
-    <!-- external services bar — same config.json "external_tools" list as
-         the Gradio UI, visible regardless of which tab is active -->
+    <!-- external services bar — config.json "external_tools", visible
+         regardless of which tab is active -->
     <div class="tools-bar" id="tools-bar"></div>
 
     <!-- ── CHAT ── -->
@@ -173,8 +174,9 @@
             <span data-i18n="generating">Generating…</span>
           </span>
           <span id="ctx-indicator" class="ctx-indicator" onclick="toggleCtxMode()" title="Click to switch smart/fixed"></span>
-          <input type="number" id="ctx-fixed-input" class="ctx-fixed-input" min="1024" step="1024" value="4096"
-            style="display:none" onchange="state.fixedCtx=+this.value;updateCtxIndicator()">
+          <input type="number" id="ctx-fixed-input" class="ctx-fixed-input" min="1024" step="1024"
+            placeholder="auto" data-i18n-title="ctx_input_title" title="Context size in tokens; empty = auto"
+            onchange="setCtxSize(this.value)">
           <label class="chk-label" style="font-size:12px;gap:4px">
             <input type="checkbox" id="chk-thinking" onchange="state.showThinking=this.checked;renderChatMessages()">
             <span data-i18n="show_thinking">Thinking</span>
@@ -185,6 +187,7 @@
           </label>
           <button class="btn btn-ghost btn-sm" onclick="toggleHistory()" data-i18n="history">History</button>
           <button class="btn btn-ghost btn-sm" id="btn-role" onclick="toggleRoles()" data-i18n="role">Role</button>
+          <button class="btn btn-ghost btn-sm" id="btn-khors-docs" onclick="khorsChat()" title="The documents of this chat, beside it: the model writes into them; the chat stays the chat">✎ Document</button>
           <button class="btn btn-ghost btn-sm" onclick="newChat()" data-i18n="new_chat">New chat</button>
           <button class="btn btn-ghost btn-sm" id="btn-compact" onclick="compactChat()" data-i18n="compact_chat">Compact</button>
           <button class="btn btn-ghost btn-sm" onclick="clearChat()" data-i18n="clear">Clear</button>
@@ -241,6 +244,7 @@
             </div>
             <div id="att-server-list" class="att-server-list"></div>
           </div>
+          <div id="chat-doc-note" class="chat-doc-note" style="display:none"></div>
           <div id="chat-attach-list" class="chat-attach-list" style="display:none"></div>
           <div class="chat-input">
             <div class="chat-attach-wrap">
@@ -258,7 +262,7 @@
               data-i18n-ph="message_ph"
               placeholder="Message… (Shift+Enter to send)"
               onkeydown="chatKeyDown(event)"
-              oninput="autoResize(this)"></textarea>
+              oninput="autoResize(this); _chatDocChanged()"></textarea>
             <button class="btn btn-primary" id="chat-send" onclick="sendChat()" data-i18n="send">Send</button>
             <button class="btn btn-danger" id="chat-stop" onclick="interruptChat()" data-i18n="stop" style="display:none">Stop</button>
           </div>
@@ -652,7 +656,8 @@
           <input id="sc-ext" type="text" class="form-control" value="txt,md,py,rst,js,ts,java,cpp,c,h">
         </div>
         <div class="form-actions">
-          <button class="btn btn-primary" onclick="runScan()" data-i18n="compact">Compact</button>
+          <button class="btn btn-primary" id="sc-run" onclick="runScan()" data-i18n="compact">Compact</button>
+          <button class="btn btn-danger" id="sc-stop" onclick="stopScan()" data-i18n="stop" style="display:none">Stop</button>
           <button class="btn btn-ghost" onclick="addToChat('sc-result')" data-i18n="add_to_chat">Add to chat</button>
           <button class="btn btn-ghost" data-full-for="sc-result" style="display:none" onclick="addToChat('sc-result','full')">Add all to chat</button>
           <button class="btn btn-ghost" onclick="copyResult('sc-result')" data-i18n="copy">Copy</button>
@@ -1153,6 +1158,7 @@
         <div class="ph-actions">
           <button class="btn btn-ghost btn-sm" onclick="refreshFiles()" data-i18n="refresh">Refresh</button>
           <button class="btn btn-ghost btn-sm" onclick="showMkdir()" data-i18n="new_folder">New folder</button>
+          <button class="btn btn-ghost btn-sm" onclick="khorsNew()">✎ New document</button>
           <label class="btn btn-ghost btn-sm" style="cursor:pointer">
             <span data-i18n="upload">Upload</span>
             <input type="file" id="file-upload-input" multiple
@@ -2094,6 +2100,7 @@ Examples:
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <script>mermaid.initialize({ startOnLoad: false, theme: 'dark' });</script>
 <script src="i18n.js"></script>
+<script src="/khors/static/khors.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

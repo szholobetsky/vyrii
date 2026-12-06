@@ -28,15 +28,17 @@ import requests as _requests
 
 from .engine import complete, BACKEND_OLLAMA, DEFAULT_OLLAMA, parse_model_spec
 
+# a thinking model's <think>...</think> (an unclosed one: to the end)
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.S | re.I)
+
 
 def stream_flow_lines(run_fn):
     """Run run_fn() in a background thread, capture its stdout/stderr, and
     yield each printed line as it arrives (stripped, blank lines skipped).
 
-    Shared by all three vyrii UIs for any flow that reports progress via
-    plain print() (the 1bcoder-flow convention) instead of a progress_cb:
-    Gradio's app.py::_stream_flow wraps this into its markdown-log-block
-    accumulation; Flask/FastAPI routes wrap it into SSE `data: ...\\n\\n` frames.
+    For any flow that reports progress via plain print() (the 1bcoder-flow
+    convention) instead of a progress_cb: the Flask routes wrap it into SSE
+    `data: ...\\n\\n` frames.
     """
     import threading as _th
     import queue as _q
@@ -129,6 +131,7 @@ class ChatAdapter:
             for m in messages:
                 if m.get("role") == "user" and m.get("content"):
                     parts.append(m["content"])
+            reply = _THINK_RE.sub("", reply or "").strip()   # the reasoning is not the answer
             if reply:
                 parts.append("Answer:\n" + reply)
         return "\n\n---\n\n".join(parts)

@@ -602,6 +602,13 @@ a:hover { text-decoration: underline; }
   align-items: flex-end;
 }
 
+/* the document open beside the chat: goes with every message, or too big for the context */
+.chat-doc-note {
+  padding: 6px 24px 0; font-size: 12px; color: var(--text-muted, #888);
+  background: var(--bg); flex-shrink: 0;
+}
+.chat-doc-note.too-big { color: #e5484d; font-weight: 600; }
+
 /* ── CHAT ATTACHMENTS ─────────────────────────────────── */
 .chat-attach-btn { padding: 8px 10px; font-size: 16px; flex-shrink: 0; }
 .chat-attach-list {
@@ -1237,3 +1244,16 @@ select.form-control { cursor: pointer; }
   font-family: monospace; font-size: 11.5px; color: var(--text-muted);
   white-space: pre-wrap; border-left: 2px solid var(--border); padding-left: 8px; margin-bottom: 8px;
 }
+
+/* the chat's documents (khors) */
+.khors-doc-menu { position: fixed; z-index: 1200; min-width: 240px; max-width: 420px; padding: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+.khors-doc-menu .kdm-row { display: flex; align-items: center; gap: 4px; }
+.khors-doc-menu .kdm-doc { flex: 1; text-align: left; padding: 5px 8px; border: 0; background: none; color: var(--text);
+  border-radius: 5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.khors-doc-menu .kdm-doc:hover, .khors-doc-menu .kdm-new:hover { background: var(--bg); }
+.khors-doc-menu .kdm-open .kdm-doc { color: var(--accent); font-weight: 600; }
+.khors-doc-menu .kdm-x { border: 0; background: none; color: var(--text-muted); cursor: pointer; padding: 2px 6px; }
+.khors-doc-menu .kdm-x:hover { color: #e03131; }
+.khors-doc-menu .kdm-new { width: 100%; margin-top: 4px; padding: 6px 8px; text-align: left; border: 0;
+  border-top: 1px solid var(--border); background: none; color: var(--accent); cursor: pointer; }

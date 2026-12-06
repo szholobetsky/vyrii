@@ -84,10 +84,23 @@ def test_password_on_does_not_warn(make):
     assert r["auth"] and not r["warn"]
 
 
-def test_scheduler_needs_a_password(make):
-    r = make().get("/vyrii/scheduler/tasks")
+def test_scheduler_needs_a_password_only_when_exposed(make):
+    r = make(rows=[WIFI]).get("/vyrii/scheduler/tasks")
     assert r.status_code == 403 and r.get_json()["need_auth"]
-    assert make(auth=True).get("/vyrii/scheduler/tasks", headers=ADMIN).status_code == 200
+    assert make(auth=True, rows=[WIFI]).get("/vyrii/scheduler/tasks", headers=ADMIN).status_code == 200
+
+
+@pytest.mark.parametrize("bind,rows", [("0.0.0.0", []),           # no network at all (offline)
+                                       ("127.0.0.1", [WIFI])])    # this machine only
+def test_scheduler_without_password_when_nobody_else_reaches_vyrii(make, bind, rows):
+    assert make(bind=bind, rows=rows).get("/vyrii/scheduler/tasks").status_code == 200
+
+
+def test_scheduler_without_password_on_a_private_network(make):
+    c = make(rows=[CABLE])
+    assert c.get("/vyrii/scheduler/tasks").status_code == 403
+    c.post("/vyrii/system/trust", json={"ips": ["192.168.137.50"]})
+    assert c.get("/vyrii/scheduler/tasks").status_code == 200
 
 
 def test_auth_setting_and_restart_drops_cli_auth(make, monkeypatch):

@@ -1,17 +1,17 @@
 """vyrii entry point.
 
 Usage:
-  vyrii                                        Flask API + HTML UI on port 5000
-  vyrii -p 8002                                Flask on custom port
-  vyrii --api                                  FastAPI on port 5001  (requires pip install vyrii[api])
-  vyrii --ui                                   Gradio UI on port 4896 (requires pip install vyrii[gradio])
-  vyrii --ui --flask                           Gradio :4896 + Flask :5000 together
-  vyrii --ui 4896 --flask 8000                 Gradio + Flask on custom ports
-  vyrii --ui --api                             Gradio + FastAPI together
+  vyrii                                        Flask server + HTML UI on port 5000
+  vyrii -p 8002                                custom port
   vyrii --host localhost:11434                  custom Ollama host
   vyrii --host openai://localhost:1234          OpenAI-compatible backend
-  vyrii --lang uk --model qwen2.5:7b            language + default model
-  vyrii --bind 127.0.0.1                        listen on localhost only
+  vyrii --auth                                  require a password
+  vyrii --bind 0.0.0.0                          open to the network (default: 127.0.0.1, this computer only;
+                                               or "bind" in ~/.vyrii/config.json)
+
+The language and the model are chosen on the page (the language is kept by the
+browser, the model in Settings). The Gradio UI (--ui) and the FastAPI server
+(--api) were removed on 2026-12-05: Flask only.
 """
 from __future__ import annotations
 
@@ -58,15 +58,10 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-p", "--port", type=int, metavar="PORT", default=None,
-                        help="Flask server port (default: 5000)")
-    parser.add_argument("--ui",  type=int, metavar="PORT", nargs="?", const=4896,
-                        help="Gradio UI port (default: 4896) — requires pip install vyrii[gradio]")
-    parser.add_argument("--api", type=int, metavar="PORT", nargs="?", const=5001,
-                        help="FastAPI port (default: 5001) — requires pip install vyrii[api]")
-    parser.add_argument("--flask", type=int, metavar="PORT", nargs="?", const=0, default=None,
-                        help="Run Flask UI alongside --ui (port from --flask PORT or -p, default: 5000)")
-    parser.add_argument("--bind", default="0.0.0.0", metavar="ADDR",
-                        help="Network interface to listen on (default: 0.0.0.0)")
+                        help="Port (default: config.json \"port\", else 5000)")
+    parser.add_argument("--bind", default=None, metavar="ADDR",
+                        help="Where to listen: 127.0.0.1 = this computer only (default), 0.0.0.0 = the "
+                             "network; else \"bind\" in ~/.vyrii/config.json (written by hand, not by a page)")
     parser.add_argument("--auth", action="store_true",
                         help="Enable HTTP Basic Auth (credentials in ~/.vyrii/config.json, default admin/admin)")
     parser.add_argument("--host", default=None, metavar="HOST",
@@ -75,26 +70,15 @@ def main() -> None:
                         help="Ollama base URL (legacy, use --host instead)")
     parser.add_argument("--openai", default=None, metavar="URL",
                         help="OpenAI-compatible server URL")
-    parser.add_argument("--lang", default=None, metavar="LANG",
-                        help="UI language: en, uk (overrides saved config)")
-    parser.add_argument("--model", default=None, metavar="MODEL",
-                        help="Default model to select on startup")
     args = parser.parse_args()
 
     cfg = _load_config()
-    saved_port = _saved_port(cfg)
+    # where to listen: --bind > config.json "bind" > 127.0.0.1 (only this computer)
+    args.bind = args.bind or (str(cfg.get("bind") or "").strip()) or "127.0.0.1"
+    # port: -p > config.json "port" (Settings → Port) > 5000
+    args.port = args.port or _saved_port(cfg) or 5000
     # password: --auth or Settings → Authentication → Require password (config.json "auth")
     args.auth = bool(args.auth or cfg.get("auth"))
-
-    # resolve --flask port: explicit value > -p > config.json "port" > 5000
-    if args.flask is not None:
-        if args.flask == 0:
-            args.flask = args.port or saved_port or 5000
-
-    # default: Flask server if no mode flag given; port: -p > config.json "port" > 5000
-    if args.ui is None and args.api is None and args.flask is None:
-        if args.port is None:
-            args.port = saved_port or 5000
 
     from .engine import BACKEND_OLLAMA, BACKEND_OPENAI
 
@@ -106,22 +90,7 @@ def main() -> None:
     else:
         api_url, api_backend = args.ollama, BACKEND_OLLAMA
 
-    # resolve language: CLI arg > config.json > "en"
-    lang = args.lang or cfg.get("lang", "en")
-
-    # resolve model: CLI arg > config.json saved_model > None (auto from server)
-    startup_model = args.model or cfg.get("saved_model", None)
-
-    if args.ui and args.api:
-        _run_both(args, api_url, api_backend, lang, startup_model)
-    elif args.ui and args.flask:
-        _run_ui_flask(args, api_url, api_backend, lang, startup_model)
-    elif args.api:
-        _run_api_only(args, api_url, api_backend)
-    elif args.ui:
-        _run_ui_only(args, api_url, api_backend, lang, startup_model)
-    else:
-        _run_flask(args, api_url, api_backend)
+    _run_flask(args, api_url, api_backend)
 
 
 def _saved_port(cfg: dict) -> int | None:
@@ -134,130 +103,15 @@ def _saved_port(cfg: dict) -> int | None:
 
 
 def _run_flask(args, api_url, api_backend) -> None:
-    try:
-        from .flask_api import create_app
-    except ImportError:
-        print("Flask not found — run: pip install vyrii")
-        raise SystemExit(1)
+    from .flask_api import create_app
     app = create_app(base_url=api_url, backend=api_backend, auth=args.auth)
     app.config["VYRII_BIND"] = args.bind   # the Process tab starts tools on the same interface
-    port = args.port or 5000
+    port = args.port
     print(f"vyrii -> http://localhost:{port}  (UI: /ui/)")
     print(f"  backend : {api_url}  ({api_backend})")
     print(f"  auth    : {'on' if args.auth else 'off'}")
     from waitress import serve
     serve(app, host=args.bind, port=port, threads=8)
-
-
-def _run_ui_only(args, api_url, api_backend, lang, startup_model) -> None:
-    try:
-        from .app import main as _gradio
-    except ImportError:
-        print("Gradio UI requires: pip install vyrii[gradio]")
-        raise SystemExit(1)
-    _gradio(port=args.ui, host=args.bind,
-            ollama_url=api_url,
-            openai_url=args.openai or "http://localhost:8080",
-            lang=lang,
-            startup_model=startup_model,
-            auth=args.auth)
-
-
-def _run_api_only(args, api_url, api_backend) -> None:
-    try:
-        import uvicorn
-        from .api import create_app
-    except ImportError:
-        print("FastAPI server requires: pip install vyrii[api]")
-        raise SystemExit(1)
-    port = args.api or 5001
-    print(f"vyrii FastAPI -> http://localhost:{port}")
-    print(f"  backend : {api_url}  ({api_backend})")
-    print(f"  auth    : {'on' if args.auth else 'off'}")
-    print(f"  docs    : http://localhost:{port}/docs")
-    uvicorn.run(create_app(base_url=api_url, backend=api_backend, auth=args.auth),
-                host=args.bind, port=port)
-
-
-def _run_both(args, api_url, api_backend, lang, startup_model) -> None:
-    import threading
-    try:
-        import uvicorn
-        from .api import create_app
-    except ImportError:
-        print("FastAPI server requires: pip install vyrii[api]")
-        raise SystemExit(1)
-    try:
-        from .app import build_app, _vyrii_auth
-    except ImportError:
-        print("Gradio UI requires: pip install vyrii[gradio]")
-        raise SystemExit(1)
-
-    gradio_app = build_app(
-        ollama_url=api_url,
-        openai_url=args.openai or "http://localhost:8080",
-        lang=lang,
-        startup_model=startup_model,
-    )
-
-    def _launch_gradio():
-        gradio_app.launch(
-            server_name=args.bind, server_port=args.ui,
-            prevent_thread_lock=True,
-            auth=_vyrii_auth if args.auth else None,
-            theme=getattr(gradio_app, "_vyrii_theme", None),
-        )
-
-    t = threading.Thread(target=_launch_gradio, daemon=True)
-    t.start()
-    port = args.api or 5001
-    print(f"vyrii UI  -> http://localhost:{args.ui}")
-    print(f"vyrii API -> http://localhost:{port}  (docs: /docs)")
-    print(f"  auth    : {'on' if args.auth else 'off'}")
-    uvicorn.run(create_app(base_url=api_url, backend=api_backend, auth=args.auth),
-                host=args.bind, port=port)
-
-
-def _run_ui_flask(args, api_url, api_backend, lang, startup_model) -> None:
-    import threading
-    try:
-        from .flask_api import create_app
-    except ImportError:
-        print("Flask not found — run: pip install vyrii")
-        raise SystemExit(1)
-    try:
-        from .app import build_app, _vyrii_auth
-    except ImportError:
-        print("Gradio UI requires: pip install vyrii[gradio]")
-        raise SystemExit(1)
-
-    gradio_app = build_app(
-        ollama_url=api_url,
-        openai_url=args.openai or "http://localhost:8080",
-        lang=lang,
-        startup_model=startup_model,
-    )
-
-    def _launch_gradio():
-        gradio_app.launch(
-            server_name=args.bind, server_port=args.ui,
-            prevent_thread_lock=True,
-            auth=_vyrii_auth if args.auth else None,
-            theme=getattr(gradio_app, "_vyrii_theme", None),
-        )
-
-    t = threading.Thread(target=_launch_gradio, daemon=True)
-    t.start()
-
-    flask_port = args.flask
-    flask_app = create_app(base_url=api_url, backend=api_backend, auth=args.auth)
-    flask_app.config["VYRII_BIND"] = args.bind
-    print(f"vyrii Flask -> http://localhost:{flask_port}  (UI: /ui/)")
-    print(f"vyrii Gradio -> http://localhost:{args.ui}")
-    print(f"  backend : {api_url}  ({api_backend})")
-    print(f"  auth    : {'on' if args.auth else 'off'}")
-    from waitress import serve
-    serve(flask_app, host=args.bind, port=flask_port, threads=8)
 
 
 if __name__ == "__main__":

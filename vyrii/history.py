@@ -37,6 +37,17 @@ def _conn() -> sqlite3.Connection:
     cols = {r[1] for r in c.execute("PRAGMA table_info(messages)")}
     if "meta" not in cols:
         c.execute("ALTER TABLE messages ADD COLUMN meta TEXT")
+    # the documents of a chat (khors's drawer): a .md under ~/.vyrii, relative path; the chat only points to it —
+    # its text never goes into the chat, unlinking leaves the file
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS chat_docs (
+            chat_id    INTEGER NOT NULL,
+            path       TEXT    NOT NULL,
+            created_at REAL    NOT NULL,
+            PRIMARY KEY (chat_id, path),
+            FOREIGN KEY(chat_id) REFERENCES chats(id)
+        )
+    """)
     c.commit()
     return c
 
@@ -156,6 +167,7 @@ def delete_chat(chat_id: int) -> None:
         row = c.execute("SELECT title FROM chats WHERE id=?", (chat_id,)).fetchone()
         title = row[0] if row else ""
         c.execute("DELETE FROM messages WHERE chat_id=?", (chat_id,))
+        c.execute("DELETE FROM chat_docs WHERE chat_id=?", (chat_id,))     # the files stay
         c.execute("DELETE FROM chats WHERE id=?", (chat_id,))
 
     md = _md_path(chat_id, title)
@@ -180,3 +192,26 @@ def search_chats(query: str) -> list[tuple[int, str, float]]:
 
 def auto_title(content: str) -> str:
     return content[:50].strip().replace("\n", " ") or "New chat"
+
+
+# ── the documents of a chat ─────────────────────────────────────────────────
+
+def list_docs(chat_id: int) -> list[str]:
+    with _conn() as c:
+        return [r[0] for r in c.execute(
+            "SELECT path FROM chat_docs WHERE chat_id=? ORDER BY created_at, path", (chat_id,))]
+
+
+def add_doc(chat_id: int, path: str) -> bool:
+    """Link a document to a chat; False when there is no such chat. Linking it twice changes nothing."""
+    with _conn() as c:
+        if not c.execute("SELECT 1 FROM chats WHERE id=?", (chat_id,)).fetchone():
+            return False
+        c.execute("INSERT OR IGNORE INTO chat_docs (chat_id, path, created_at) VALUES (?, ?, ?)",
+                  (chat_id, path, time.time()))
+    return True
+
+
+def remove_doc(chat_id: int, path: str) -> None:
+    with _conn() as c:
+        c.execute("DELETE FROM chat_docs WHERE chat_id=? AND path=?", (chat_id, path))

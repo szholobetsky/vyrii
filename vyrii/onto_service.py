@@ -1,5 +1,5 @@
-"""Ontology for every vyrii UI — Flask (flask_api.py), FastAPI (api.py) and
-Gradio (app.py) call these functions, so the three stay identical.
+"""Ontology for vyrii — the routes of flask_api.py call these functions and
+only translate HTTP.
 
 The engine is vyrii/flows/ontology.py, an unchanged copy of 1bcoder's
 /flow ontology (sync = copy). Like the glossary, vyrii keeps every project
@@ -80,7 +80,7 @@ def run_index(adapter, args):
 
 
 def index_sse(adapter, args):
-    """run_index as the SSE stream app.js reads (Flask and FastAPI)."""
+    """run_index as the SSE stream app.js reads."""
     for kind, value in run_index(adapter, args):
         if kind == "started":
             yield f'data: {json.dumps({"type": "started", "run_id": value})}\n\n'

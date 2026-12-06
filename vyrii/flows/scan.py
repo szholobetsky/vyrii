@@ -48,6 +48,12 @@ Examples:
 import os as _os
 import re as _re
 
+try:                                   # vyrii's Stop button (live.StopSignal)
+    from ..live import Cancelled as _Cancelled
+except ImportError:                    # the flow run outside vyrii
+    class _Cancelled(Exception):
+        pass
+
 _DEFAULT_EXTENSIONS = "txt,md,py,rst,js,ts,java,cpp,c,h,log,csv,json,yaml,yml,html,css"
 _DEFAULT_CHUNK   = 4000
 _DEFAULT_SUMMARY = 400
@@ -110,12 +116,23 @@ def _next_compact_path() -> str:
 # and the server (Ollama, llama.cpp) reuses what it already read — in filter mode
 # the summary reads only its instruction, not the chunk a second time.
 
+# A thinking model (qwen3, gpt-oss, ...) puts its reasoning first, as <think>...</think>
+# (engine.py wraps Ollama's "thinking" field so): it is not the answer — not counted,
+# not kept, and the YES/NO test reads what follows it. An unclosed block (the reply
+# cut off while thinking) is dropped to the end — that reply has no answer.
+_THINK_RE = _re.compile(r"<think>.*?(?:</think>|\Z)", _re.S | _re.I)
+
+
+def _strip_think(text: str) -> str:
+    return _THINK_RE.sub("", text or "").strip()
+
+
 def _llm(chat, chunk: str, instruction: str) -> str:
     msgs = [
         {"role": "system", "content": "You are a precise summarizer. Follow instructions exactly."},
         {"role": "user",   "content": f"<text>\n{chunk}\n</text>\n\n{instruction}"},
     ]
-    return (chat._stream_chat(msgs) or "").strip()
+    return _strip_think(chat._stream_chat(msgs))
 
 
 def _is_relevant(chat, chunk: str, query: str) -> bool:
@@ -156,18 +173,28 @@ def _run_pass(chat, source_label: str, full_text: str,
 
     summaries = []
     skipped = 0
+    done = 0                       # chunks read to the end
+    stopped = None
     for idx, chunk in enumerate(chunks, 1):
         print(f"Scan: {idx}/{total}")
-        if mode == "filter":
-            if not _is_relevant(chat, chunk, query):
-                print(f"  skip — not relevant")
-                skipped += 1
-                continue
-            text = _summarize(chat, chunk, summary_chars, query)
-        elif mode == "focus":
-            text = _summarize(chat, chunk, summary_chars, query)
-        else:
-            text = _summarize(chat, chunk, summary_chars)
+        try:
+            if mode == "filter":
+                if not _is_relevant(chat, chunk, query):
+                    print(f"  skip — not relevant")
+                    skipped += 1
+                    done += 1
+                    continue
+                text = _summarize(chat, chunk, summary_chars, query)
+            elif mode == "focus":
+                text = _summarize(chat, chunk, summary_chars, query)
+            else:
+                text = _summarize(chat, chunk, summary_chars)
+        except _Cancelled as e:
+            stopped = e
+            print(f"[scan] stopped at chunk {idx}/{total} — "
+                  f"keeping the {len(summaries)} summaries made so far")
+            break
+        done += 1
 
         if text:
             label = text[:80].replace("\n", " ") + ("..." if len(text) > 80 else "")
@@ -180,8 +207,10 @@ def _run_pass(chat, source_label: str, full_text: str,
     header_lines = [f"# Scan: {source_label}", f"Pass: {pass_n}", f"Mode: {mode}"]
     if query and mode != "summary":
         header_lines.append(f"Query: {query}")
+    if stopped is not None:
+        header_lines.append(f"Stopped: after {done} of {total} chunks")
     header_lines += [
-        f"Chunks: {total}  skipped: {skipped}  matched: {total - skipped}",
+        f"Chunks: {total}  skipped: {skipped}  matched: {done - skipped}",
         f"Input: {len(full_text)} chars → Output: {len(output_text)} chars",
         "",
     ]
@@ -189,8 +218,12 @@ def _run_pass(chat, source_label: str, full_text: str,
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(header_lines) + "\n\n" + output_text)
 
-    print(f"[scan] pass {pass_n} done: {len(full_text)} → {len(output_text)} chars"
-          f"  saved: {out_path}")
+    print(f"[scan] pass {pass_n} {'stopped' if stopped is not None else 'done'}: "
+          f"{len(full_text)} → {len(output_text)} chars  saved: {out_path}")
+    if stopped is not None:
+        # the summaries made so far are the result; no next pass
+        chat.last_reply = chat._last_output = output_text
+        raise stopped
     return output_text, out_path
 
 

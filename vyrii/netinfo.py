@@ -104,3 +104,76 @@ def reachable(bind: str) -> list[dict]:
     if bind in ("0.0.0.0", "::", ""):
         return rows
     return [r for r in rows if r["ip"] == bind] or [{"iface": "", "kind": "other", "ip": bind}]
+
+
+# ── who may call vyrii: the Host and the Origin of a request (netguard v2's rules) ──
+
+import ipaddress
+from urllib.parse import urlsplit
+
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+_LAN_SUFFIXES = (".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal")
+
+
+def host_name(hostport):
+    """'Panteon:8099' -> 'panteon', '[::1]:80' -> '::1', '10.0.0.5' -> '10.0.0.5'."""
+    h = (hostport or "").strip().lower()
+    if h.startswith("["):
+        return h[1:h.index("]")] if "]" in h else h[1:]
+    if h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    return h.rstrip(".")
+
+
+def _is_ip(h):
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+def _own_names():
+    names = set()
+    for f in (socket.gethostname, socket.getfqdn):
+        try:
+            names.add(f().lower().rstrip("."))
+        except Exception:
+            pass
+    return names - {""}
+
+
+def host_allowed(hostport, extra=()):
+    """True when a request's Host names this machine as a browser on this machine or the LAN
+    would: an IP address, localhost, a name without a dot (a LAN name), a .local / .lan / ...
+    name, this computer's own name, or one listed in allowed_hosts. A name with dots under a
+    public domain is what a DNS-rebinding page sends — refused. No Host at all: not a browser."""
+    h = host_name(hostport)
+    if not h:
+        return True
+    if h in {host_name(x) for x in extra or ()} or _is_ip(h) or h == "localhost" or "." not in h:
+        return True
+    return h.endswith(_LAN_SUFFIXES) or h in _own_names()
+
+
+def foreign_request(method, host, headers):
+    """None when the request may go on, else why a browser sent it from another site:
+    Sec-Fetch-Site cross-site (but a page opened by a link: GET + navigate), or a changing
+    method whose Origin (else Referer) is not this page. Neither header: curl, a tool — passes."""
+    site = (headers.get("Sec-Fetch-Site") or "").lower()
+    navigate = method in ("GET", "HEAD") and (headers.get("Sec-Fetch-Mode") or "").lower() == "navigate"
+    if site == "cross-site" and not navigate:
+        return "a request from another site"
+    if method in _SAFE_METHODS:
+        return None
+    src = headers.get("Origin")
+    if src is None:
+        src = headers.get("Referer")
+    if src is None:
+        return None
+    if src.strip().lower() == "null":
+        return "a request from a page with no origin"
+    netloc = urlsplit(src.strip()).netloc.lower()
+    if netloc != (host or "").strip().lower():
+        return f"a request from {netloc or src}"
+    return None

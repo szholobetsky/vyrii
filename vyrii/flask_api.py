@@ -1,4 +1,4 @@
-"""Flask backend — same endpoints as api.py, no Rust deps.
+"""Flask backend — the server and the API of the HTML UI (vyrii/ui/), no Rust deps.
 
 OpenAI-compatible:
   GET  /v1/models
@@ -7,7 +7,7 @@ OpenAI-compatible:
 vyrii extensions:
   POST /vyrii/translate
   POST /vyrii/webask
-  ... (full parity with api.py)
+  ...
 
 Run standalone:
   python -m vyrii.flask_api [port]
@@ -95,7 +95,34 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         backend = BACKEND_OLLAMA
 
     app = Flask(__name__, static_folder=None)
-    CORS(app)
+    # CORS only by choice: config.json "cors_origins" (a list, written by hand) lets those pages
+    # call the OpenAI-compatible /v1/* from another origin. It was CORS(app) on every route: any web
+    # page in the browser could read and POST to vyrii (the Scheduler runs shell commands).
+    _cors = [str(o).strip().rstrip("/") for o in (_cfg_boot.get("cors_origins") or []) if str(o).strip()]
+    if _cors:
+        CORS(app, resources={r"/v1/*": {"origins": _cors}})
+
+    # ── who may call vyrii (netguard v2's rules): a Host that is not this machine (DNS
+    # rebinding) -> 421; a browser request from another site -> 403. curl / tools send no Origin.
+    @app.before_request
+    def _host_and_origin():
+        from . import netinfo
+        try:
+            cfg = json.loads((pathlib.Path.home() / ".vyrii" / "config.json").read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+        extra = cfg.get("allowed_hosts") or []
+        if not netinfo.host_allowed(request.host, extra if isinstance(extra, list) else [extra]):
+            return Response(f"vyrii: this address ({netinfo.host_name(request.host)}) is not this computer - "
+                            "if it is, add it to allowed_hosts in ~/.vyrii/config.json", 421,
+                            {"Content-Type": "text/plain; charset=utf-8"})
+        if request.path.startswith("/v1/") and request.headers.get("Origin", "").rstrip("/") in _cors:
+            return None
+        why = netinfo.foreign_request(request.method, request.host, request.headers)
+        if why:
+            return Response(f"vyrii: refused {why} - only its own page may call it", 403,
+                            {"Content-Type": "text/plain; charset=utf-8"})
+        return None
 
     # ── network exposure: the start-up warning in the browser ─────────────────
     # interfaces are looked up once per start, on the first call (PowerShell takes
@@ -115,10 +142,17 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
                     _exposure["rows"] = []
         return _exposure["rows"]
 
+    def _exposure_now() -> tuple[list[dict], set]:
+        trusted = set(_read_cfg().get("trusted_ips") or [])
+        return [{**r, "trusted": r["ip"] in trusted} for r in _exposure_rows()], trusted
+
+    def _exposed() -> bool:
+        """No password and reachable at an address the person has not marked private."""
+        return not auth and any(not r["trusted"] for r in _exposure_now()[0])
+
     @app.route("/vyrii/system/exposure", methods=["GET"])
     def system_exposure():
-        trusted = set(_read_cfg().get("trusted_ips") or [])
-        rows = [{**r, "trusted": r["ip"] in trusted} for r in _exposure_rows()]
+        rows, trusted = _exposure_now()
         port = request.host.rsplit(":", 1)[1] if ":" in request.host else ""
         return jsonify({"auth": auth, "bind": app.config.get("VYRII_BIND", ""), "port": port,
                         "boot": _boot_id, "addresses": rows, "trusted_ips": sorted(trusted),
@@ -144,12 +178,16 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         _write_cfg({"trusted_ips": trusted})
         return jsonify({"ok": True, "trusted_ips": trusted})
 
-    # the Scheduler runs any shell command: only when vyrii asks for a password
+    # the Scheduler runs any shell command: without a password only where nobody else
+    # can reach vyrii — this machine alone (127.0.0.1, no network at all: the pantheon
+    # offline) or addresses marked as a private network (the direct cable); the same
+    # rule as the red warning. Jobs already scheduled run either way.
     @app.before_request
     def _scheduler_needs_auth():
-        if not auth and request.path.startswith("/vyrii/scheduler"):
-            return jsonify({"error": "Scheduler needs a password: Settings → Authentication → "
-                                     "Require password, then restart vyrii.",
+        if request.path.startswith("/vyrii/scheduler") and _exposed():
+            return jsonify({"error": "vyrii is visible on a network not marked private — the "
+                                     "Scheduler (it runs any command) needs a password there, "
+                                     "or mark the network as private.",
                             "need_auth": True}), 403
         return None
 
@@ -172,7 +210,10 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
             # Logout endpoint: always 401 + WWW-Authenticate so browser clears its credential cache
             if request.path == "/vyrii/auth/logout":
                 return Response("", 401, {"WWW-Authenticate": 'Basic realm="vyrii"'})
-            if request.method == "OPTIONS" or request.path.startswith("/ui") or request.path == "/":
+            # the page and its static files (khors's drawer script and style included: a <script src> sends no
+            # Authorization header); every data route stays behind the password
+            if (request.method == "OPTIONS" or request.path.startswith("/ui") or request.path == "/"
+                    or request.path.startswith("/khors/static/")):
                 return None
             exp_user, exp_pass = _read_auth_cfg()
             hdr = request.headers.get("Authorization", "")
@@ -317,6 +358,13 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
     import functools as _functools
     import queue as _queue
 
+    # A "run_id" in the body (any short string the page made up) names the run:
+    # POST /vyrii/run/stop {"run_id"} stops it — the model call in progress is cut
+    # (live.StopSignal), the view gets live.Cancelled; a view may catch it and
+    # answer with what it has so far, else the answer is {"error", "stopped"}.
+    _runs: dict = {}
+    _runs_lock = threading.Lock()
+
     def _streamable(view):
         @_functools.wraps(view)
         def wrapper(*args, **kwargs):
@@ -325,20 +373,33 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
                 return view(*args, **kwargs)
             from . import live
             q: _queue.Queue = _queue.Queue()
+            run_id = str(body.get("run_id") or "")[:64]
+            signal = live.StopSignal() if run_id else None
+            if signal is not None:
+                with _runs_lock:
+                    _runs[run_id] = signal
 
             @copy_current_request_context
             def work():
                 data: dict
                 with live.capture(on_token=lambda t: q.put({"type": "token", "text": t}),
                                   on_start=lambda: q.put({"type": "start"}),
-                                  on_log=lambda t: q.put({"type": "log", "text": t})):
+                                  on_log=lambda t: q.put({"type": "log", "text": t}),
+                                  stop=signal):
                     try:
                         resp = app.make_response(view(*args, **kwargs))
                         data = resp.get_json(silent=True)
                         if data is None:
                             data = {"result": resp.get_data(as_text=True)}
+                    except live.Cancelled:
+                        data = {"error": "Stopped.", "stopped": True}
                     except Exception as e:
                         data = {"error": str(e)}
+                    finally:
+                        if signal is not None:
+                            with _runs_lock:
+                                if _runs.get(run_id) is signal:
+                                    del _runs[run_id]
                 q.put({"type": "done", "data": data})
 
             threading.Thread(target=work, daemon=True).start()
@@ -352,6 +413,17 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
             return Response(stream_with_context(gen()), mimetype="text/event-stream",
                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         return wrapper
+
+    @app.route("/vyrii/run/stop", methods=["POST"])
+    def run_stop():
+        """Stop a tool tab's run (the page's Stop button): {"run_id"} → {"stopped": bool}."""
+        run_id = str((request.get_json(silent=True) or {}).get("run_id") or "")
+        with _runs_lock:
+            signal = _runs.get(run_id)
+        if signal is None:
+            return jsonify({"stopped": False})      # finished already, or never started
+        signal.stop()
+        return jsonify({"stopped": True})
 
     @app.route("/vyrii/translate", methods=["POST"])
     @_streamable
@@ -708,7 +780,13 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         args += f' --chunk {chunk} --summary {summary} --target {target} --rounds {rounds}'
         if ext:
             args += f' --ext {ext}'
-        _sc.run(adapter, args)
+        from . import live
+        try:
+            _sc.run(adapter, args)
+        except live.Cancelled:
+            # Stop: the summaries made so far (the flow saved them too)
+            return jsonify({"result": adapter.last_reply or "", "stopped": True,
+                            "context": adapter.full_context()})
         if not adapter.last_reply:
             # nothing summarised — say why, not "Done."
             if query and mode in ("", "filter"):
@@ -854,9 +932,15 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         _CFG.parent.mkdir(parents=True, exist_ok=True)
         _CFG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
 
+    def _public_cfg() -> dict:
+        """The config as a page sees it: never the password (it stays in ~/.vyrii/config.json)."""
+        cfg = _read_cfg()
+        cfg.pop("auth_pass", None)
+        return cfg
+
     @app.route("/vyrii/settings", methods=["GET"])
     def settings_get():
-        cfg = _read_cfg()
+        cfg = _public_cfg()
         if "restart_cmd" not in cfg:
             cfg["restart_cmd"] = " ".join(sys.argv)
         return jsonify(cfg)
@@ -885,14 +969,12 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
             updates["port"] = port or ""
         try:
             _write_cfg(updates)
-            return jsonify({"ok": True, "config": _read_cfg()})
+            return jsonify({"ok": True, "config": _public_cfg()})
         except Exception as e:
             return jsonify({"error": str(e)})
 
-    # ── /vyrii/tools — external services bar, shared config.json with Gradio ──
-    # ("external_tools" key — the same one app.py's _load_tools/_save_tools
-    # read/write, so a tool added here shows up in the Gradio UI too and
-    # vice versa, no separate storage).
+    # ── /vyrii/tools — external services bar ──────────────────────────────────
+    # (config.json "external_tools").
 
     _DEFAULT_TOOLS = [
         {"name": "SIMARGL", "port": 8099},
@@ -900,6 +982,7 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         {"name": "GAMAYUN", "port": 8095},
         {"name": "MOKOSH", "port": 8093},
         {"name": "ALKONOST", "port": 8090},
+        {"name": "MAGURA", "port": 8092},
     ]
 
     def _valid_tool(name, port):
@@ -1024,7 +1107,34 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         if not row:
             return jsonify({"error": "not found"}), 404
         return jsonify({"id": chat_id, "title": row[0], "created_at": row[1],
-                        "messages": _h.get_messages_full(chat_id)})
+                        "messages": _h.get_messages_full(chat_id), "docs": _h.list_docs(chat_id)})
+
+    # the chat's documents: .md files under ~/.vyrii the drawer opens; linked, never read into the chat
+    def _doc_rel(raw):
+        rel = str(raw or "").replace("\\", "/").strip().lstrip("/")
+        parts = rel.split("/")
+        if (not rel or any(p in ("", ".", "..") or p.startswith(".") for p in parts)
+                or not rel.lower().endswith((".md", ".markdown", ".txt"))):
+            return None
+        try:
+            (_FHOME / rel).resolve().relative_to(_FHOME.resolve())
+        except ValueError:
+            return None
+        return rel
+
+    @app.route("/vyrii/history/chats/<int:chat_id>/docs", methods=["GET", "POST", "DELETE"])
+    def hist_chat_docs(chat_id):
+        from . import history as _h
+        if request.method != "GET":
+            rel = _doc_rel((request.get_json(silent=True) or {}).get("path"))
+            if not rel:
+                return jsonify({"error": "path: a .md / .txt under the documents folder"}), 400
+            if request.method == "POST":
+                if not _h.add_doc(chat_id, rel):
+                    return jsonify({"error": "not found"}), 404
+            else:
+                _h.remove_doc(chat_id, rel)
+        return jsonify({"docs": [{"path": p, "exists": (_FHOME / p).is_file()} for p in _h.list_docs(chat_id)]})
 
     @app.route("/vyrii/compact", methods=["POST"])
     def compact_chat():
@@ -1206,6 +1316,45 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         if any(x.lower() == ".git" for x in parts):
             raise ValueError(".git is written by git only — not from Files")
         return p
+
+    # khors (2026-12-05): the md editor drawer (Files → ✎ Edit / New document) — documents in ~/.vyrii,
+    # written under the same rule as Files; khors's routes sit behind vyrii's own password and network guard
+    def _khors_writable(p) -> bool:
+        try:
+            _fwritable(str(pathlib.Path(p).resolve().relative_to(_FHOME.resolve())))
+            return True
+        except ValueError:
+            return False
+
+    # the drawer's model calls go the way the chat's do: the same models (/v1/models' ids), backends and host queue
+    def _khors_models() -> list:
+        return [m["id"] for m in get_models().get_json()["data"]]
+
+    def _khors_chat(messages, model, think=False, num_ctx=None, num_predict=None):
+        m_name, m_url, m_backend = parse_model_spec(model)
+        use_url, use_backend = m_url or base_url, m_backend or backend
+        host_label = use_url.replace("http://", "").replace("https://", "")
+        for _ in _stats.wait_for_host(host_label):
+            pass
+        rid = _stats.record_start(host_label, m_name)
+        try:
+            # the drawer says num_ctx / num_predict itself (shown to the person); smart_ctx counts only the
+            # prompt and left a thinking model no room for its answer
+            yield from stream_chat(messages, m_name, use_url, num_ctx=max(num_ctx or 0, smart_ctx(messages)),
+                                   backend=use_backend, thinking=think, timeout=timeout, raise_errors=True,
+                                   options={"num_predict": num_predict} if num_predict else None)
+        finally:
+            _stats.record_end(rid)
+            _stats.auto_release_host(host_label)
+            _stats.release_host_sem(host_label)
+
+    try:
+        from khors.web import blueprint as _khors_blueprint
+        app.register_blueprint(_khors_blueprint(_FHOME, writable=_khors_writable, chat=_khors_chat,
+                                                models=_khors_models, default_model=_default_model,
+                                                default_host=lambda: base_url))
+    except ImportError as e:
+        print(f"[vyrii] khors not installed — no document editor ({e})")
 
     def _flist(root: pathlib.Path, depth: int = 0, max_depth: int = 6) -> dict:
         if not root.is_dir() or depth > max_depth:
@@ -1566,8 +1715,7 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         return jsonify(_gl._read_term_file(project, term))
 
     # ── /vyrii/ontology/* ─────────────────────────────────────────────────────
-    # The logic lives in vyrii/onto_service.py, shared with api.py and app.py;
-    # these routes only translate HTTP. See concepts/ONTOLOGY.md in simrgl.
+    # The logic lives in vyrii/onto_service.py; these routes only translate HTTP. See concepts/ONTOLOGY.md in simrgl.
 
     from . import onto_service as _ons
     _ons.setup(_FHOME)
@@ -1839,8 +1987,7 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
 
     @app.route("/vyrii/system/restart", methods=["POST"])
     def system_restart():
-        # used to run vyrii_auto_api.bat/.sh from the source checkout (FastAPI on :8000,
-        # absent from an installed package); now the same restart as restart-cmd
+        # the same restart as restart-cmd (it once ran a start script of the source checkout)
         cmd, port = _restart_argv()
         _restart_with(cmd)
         return jsonify({"ok": True, "port": port,
@@ -1869,14 +2016,6 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
                 i += 2
                 continue
             if a.startswith("--port=") or (a.startswith("-p") and a[2:].isdigit()):
-                i += 1
-                continue
-            if a == "--flask" and i + 1 < len(argv) and argv[i + 1].isdigit():
-                out.append(a)          # bare --flask: the port comes from -p / config.json
-                i += 2
-                continue
-            if a.startswith("--flask="):
-                out.append("--flask")
                 i += 1
                 continue
             out.append(a)
@@ -2208,7 +2347,7 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
     return app
 
 
-def main(port: int = 5000, host: str = "0.0.0.0",
+def main(port: int = 5000, host: str = "127.0.0.1",
          base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
          auth: bool = False) -> None:
     app = create_app(base_url=base_url, backend=backend, auth=auth)
