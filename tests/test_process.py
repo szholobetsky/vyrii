@@ -40,8 +40,8 @@ def _write_tools(home, tools, reserved=()):
 def test_packaged_default_lists_the_pantheon(home):
     cfg = P.load_tools()
     assert cfg["source"].endswith("process_tools.json") and str(home) not in cfg["source"]
-    assert {"alkonost", "simargl", "gamayun", "svitovyd", "mokosh", "magura", "syryn"} <= set(cfg["tools"])
-    assert {8090, 8092, 8093, 8095, 8097, 8099, 5000} <= cfg["reserved"]
+    assert {"alkonost", "simargl", "gamayun", "svitovyd", "mokosh", "magura", "boyan", "syryn"} <= set(cfg["tools"])
+    assert {8090, 8092, 8093, 8094, 8095, 8097, 8099, 5000} <= cfg["reserved"]
 
 
 def test_user_file_replaces_the_default(home):

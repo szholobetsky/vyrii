@@ -23,6 +23,8 @@
      "exe": "mokosh", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8093},
     {"name": "magura", "label": "magura ui — a term through the code: triangulation, trace by layers",
      "exe": "magura", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8092},
+    {"name": "boyan", "label": "boyan ui — the project's own words: search, concepts map, build",
+     "exe": "boyan", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8094},
     {"name": "syryn", "label": "syryn — Bluetooth beacon P:<ip> (no web page, log only)",
      "exe": "syryn", "args": ["serve"], "port": null, "os": ["linux"]}
   ]
