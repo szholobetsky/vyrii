@@ -995,6 +995,7 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         {"name": "ALKONOST", "port": 8090},
         {"name": "MAGURA", "port": 8092},
         {"name": "BOYAN", "port": 8094},
+        {"name": "CHUR", "port": 8096},
     ]
 
     def _valid_tool(name, port):

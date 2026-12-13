@@ -191,6 +191,9 @@ All features are available: Chat, Translate, RAG, WebAsk, WebCrawl, DeepAgent, T
 The Gradio UI (`--ui`) and the FastAPI server (`--api`) were removed on 2026-12-05: one server, Flask, which
 installs anywhere (phones included).
 
+The simargl and svitovyd pages were removed on 2026-12-14: each tool has its own web UI - open it from the
+tools bar at the top, or start it on a folder from Files -> Run (the Process tab).
+
 ---
 
 ## Requirements

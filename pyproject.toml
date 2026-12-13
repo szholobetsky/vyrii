@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vyrii"
-version = "0.1.31"
+version = "0.1.32"
 description = "Local AI web UI — chat, translate, web research, deep document generation, RAG, documents (khors), file management and a scheduler in the browser (Flask). Powered by Ollama or any OpenAI-compatible backend."
 requires-python = ">=3.10"
 license = "MIT"

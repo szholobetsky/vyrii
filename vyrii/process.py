@@ -4,7 +4,7 @@ Only the commands of process_tools.json can be started (no free command line):
 ~/.config/vyrii/process_tools.json when it exists (outside ~/.vyrii, where
 Files → Upload cannot reach) — it replaces the packaged one whole,
 so another stack of tools needs no change here — else the packaged default (the
-pantheon: alkonost, simargl, gamayun, svitovyd, mokosh, magura, boyan UIs; syryn without a
+pantheon: alkonost, simargl, gamayun, svitovyd, mokosh, magura, boyan, chur UIs; syryn without a
 web page). Each start is
 remembered in ~/.vyrii/process/processes.json — tool, folder, port, pid — so the
 Process tab shows what runs where, also after vyrii restarts, and can stop it.
