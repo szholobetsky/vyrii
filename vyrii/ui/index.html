@@ -6,10 +6,10 @@
 <title>Vyrii</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐧</text></svg>">
 <link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+<link rel="stylesheet" id="hljs-link" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css">
 <link rel="stylesheet" href="/khors/static/khors.css">
-<link rel="stylesheet" id="theme-link" href="themes/ocean.css">
+<link rel="stylesheet" id="theme-link" href="themes/ocean.css" onload="if (window._hljsFollowTheme) _hljsFollowTheme()">
 </head>
 <body>
 <div class="app">
@@ -178,6 +178,11 @@
           <input type="number" id="ctx-fixed-input" class="ctx-fixed-input" min="1024" step="1024"
             placeholder="auto" data-i18n-title="ctx_input_title" title="Context size in tokens; empty = auto"
             onchange="setCtxSize(this.value)">
+          <label class="chk-label" style="font-size:12px;gap:4px" data-i18n-title="predict_title" title="num_predict: the most tokens the model writes (thinking included). Empty = no limit">
+            <span data-i18n="predict">Answer max</span>
+            <input type="number" id="predict-input" class="ctx-fixed-input" style="width:84px" min="1" step="256"
+              data-i18n-ph="no_limit" placeholder="no limit" onchange="setPredict(this.value)">
+          </label>
           <label class="chk-label" style="font-size:12px;gap:4px">
             <input type="checkbox" id="chk-thinking" onchange="state.showThinking=this.checked;renderChatMessages()">
             <span data-i18n="show_thinking">Thinking</span>

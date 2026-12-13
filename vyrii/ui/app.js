@@ -102,6 +102,7 @@ const state = {
   // reserved for the whole answer too (a long program needs it before it starts)
   smartCtx: !_savedCtx(),
   fixedCtx: _savedCtx() || 4096,
+  numPredict: _savedPredict(),   // "Answer max": the most tokens of an answer; 0 = no limit (the default)
   incognito: false,
   rolePrompt: null,   // selected role's system prompt for this chat, null if none
   roleName:   null,   // its display name, for the active-role label
@@ -168,9 +169,22 @@ function setTheme(name) {
   applyTheme(name);
 }
 
+// highlight.js's colours follow the theme: atom-one-light on a light background (atom-one-dark's pale tokens
+// could hardly be read on white), atom-one-dark on a dark one — read from the theme's --bg once it has loaded
+function _hljsFollowTheme() {
+  const hl = document.getElementById('hljs-link');
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  const m = /^#?([0-9a-f]{6})$/i.exec(bg);
+  if (!hl || !m) return;
+  const n = parseInt(m[1], 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  const want = HLJS_CSS + (lum > 0.5 ? 'atom-one-light.min.css' : 'atom-one-dark.min.css');
+  if (hl.href !== want) hl.href = want;
+}
+const HLJS_CSS = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/';
+
 function applyTheme(name) {
   const link = document.getElementById('theme-link');
-  if (link) link.href = `themes/${name}.css`;
+  if (link) { link.onload = _hljsFollowTheme; link.href = `themes/${name}.css`; _hljsFollowTheme(); }
   ['theme-select', 'cfg-theme'].forEach(id => {
     const el = document.getElementById(id);
     if (el && el.value !== name) el.value = name;
@@ -419,6 +433,64 @@ function switchTab(tab) {
 
 // ── MARKDOWN RENDERER ─────────────────────────────────
 
+// A fence's language: the first word of its info string that highlight.js knows — a language or an alias
+// (```python, ```py), else a file name or path (```src/app/main.ts, ```main.py:10-20 → its extension; Dockerfile,
+// Makefile by name). '' = not known: the block is highlighted by highlightAuto (any language).
+const _CODE_PLAIN = new Set(['text', 'txt', 'plain', 'plaintext', 'output', 'log', 'console', 'none']);
+function codeLang(info) {
+  if (typeof hljs === 'undefined') return '';
+  for (let tok of String(info || '').trim().split(/[\s,{}]+/)) {
+    tok = tok.replace(/^[.:=]+|[:]\d.*$|:$/g, '').replace(/^(?:file|title|filename)=/i, '').replace(/["']/g, '');
+    if (!tok) continue;
+    const low = tok.toLowerCase();
+    if (_CODE_PLAIN.has(low)) return 'plaintext';
+    const name = low.split(/[\\/]/).pop();
+    const ext = name.includes('.') ? name.split('.').pop() : '';
+    for (const c of [low, _HLJS_LANG[low], name === 'dockerfile' ? 'dockerfile' : '', name === 'makefile' ? 'makefile' : '',
+                     ext, _HLJS_LANG[ext]]) {
+      if (c && hljs.getLanguage(c)) return c;
+    }
+  }
+  return '';
+}
+
+// A fenced block as HTML: highlighted in its language, else by highlightAuto — a guess among the languages a
+// chat shows most (_CODE_GUESS: the whole bundle guessed bash for SQL, scss for a line of prose); skipped over
+// 20 000 characters (the chat re-renders the last message on every streamed piece) and for a one-line fence
+// (auto = false); the fence's label (a language, a file name) in the corner.
+// the copy icon: two overlapping rounded squares, drawn in the button's own colour
+const COPY_ICON = '<svg class="copy-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" '
+  + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M8 16H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h7a3 3 0 0 1 3 3v2"/>'      // the back square, only what shows
+  + '<rect x="8" y="8" width="13" height="13" rx="3"/></svg>';
+const _CODE_GUESS = ['python', 'javascript', 'typescript', 'java', 'kotlin', 'csharp', 'c', 'cpp', 'go', 'rust',
+  'php', 'ruby', 'sql', 'bash', 'json', 'yaml', 'xml', 'css', 'ini', 'diff', 'markdown'];
+function codeBlockHtml(info, code, auto = true) {
+  code = String(code).replace(/^\n+/, '').replace(/\s+$/, '');      // not trim(): the first line's indent stays
+  info = String(info || '').trim();
+  const label = info ? ` data-label="${escHtml(info.slice(0, 80))}"` : '';
+  let body = escHtml(code), cls = '';
+  if (typeof hljs !== 'undefined' && code) {
+    const lang = codeLang(info);
+    try {
+      if (lang && lang !== 'plaintext') {
+        body = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value; cls = ` class="hljs language-${lang}"`;
+      } else if (!lang && auto && code.length <= 20000) {
+        const r = hljs.highlightAuto(code, _CODE_GUESS.filter(l => hljs.getLanguage(l)));
+        body = r.value; cls = ` class="hljs${r.language ? ' language-' + r.language : ''}"`;
+      }
+    } catch { body = escHtml(code); cls = ''; }
+  }
+  // the wrapper holds the label and the copy button, so neither scrolls away with a wide block
+  return `<div class="code-wrap"${label}><button class="code-copy" onclick="copyCodeBlock(this)" title="Copy">${COPY_ICON}</button>`
+    + `<pre class="code-block"><code${cls}>${body}</code></pre></div>`;
+}
+
+function copyCodeBlock(btn) {
+  const code = btn.parentElement?.querySelector('pre code');
+  if (code) _copyText(code.textContent);
+}
+
 function md(text) {
   if (!text) return '';
 
@@ -470,11 +542,11 @@ function md(text) {
     return `\x00TB${idx}\x00`;
   });
 
-  // Step 1c — extract remaining code blocks before escaping
+  // Step 1c — extract remaining code blocks before escaping; highlighted by highlight.js (codeBlockHtml)
   const codeBlocks = [];
-  s = s.replace(/```[\w]*\n?([\s\S]*?)```/g, (_, c) => {
+  s = s.replace(/```([^\n`]*)\n([\s\S]*?)```|```([^\n]*?)```/g, (_, info, c, one) => {
     const idx = codeBlocks.length;
-    codeBlocks.push(`<pre><code>${escHtml(c.trim())}</code></pre>`);
+    codeBlocks.push(one !== undefined ? codeBlockHtml('', one, false) : codeBlockHtml(info, c));
     return `\x00CB${idx}\x00`;
   });
 
@@ -581,8 +653,14 @@ function downloadMsgMd(idx) {
 function copyMsgFmt(idx) {
   const el = document.querySelector(`#msg-${idx} .bubble`);
   if (!el) return;
-  const html = el.innerHTML;
-  const plain = el.innerText;
+  // without the copy buttons of code blocks, formulas and diagrams
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll('.code-copy, .katex-copy, .mermaid-copy').forEach(b => b.remove());
+  const html = clone.innerHTML;
+  clone.style.cssText = 'position:fixed;left:-9999px;top:0';
+  document.body.appendChild(clone);
+  const plain = clone.innerText;
+  document.body.removeChild(clone);
   if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
     const item = new ClipboardItem({
       'text/html':  new Blob([html],  { type: 'text/html' }),
@@ -827,6 +905,18 @@ function chatKeyDown(e) {
   // Enter alone → new line (default textarea behaviour, no override needed)
 }
 
+function _savedPredict() {
+  try { return +localStorage.getItem('num_predict') || 0; } catch (e) { return 0; }
+}
+
+function setPredict(value) {
+  const n = Math.round(+value || 0);
+  state.numPredict = n > 0 ? n : 0;
+  try { localStorage.setItem('num_predict', state.numPredict ? String(state.numPredict) : ''); } catch (e) { /* not kept */ }
+  const inp = document.getElementById('predict-input');
+  if (inp) inp.value = state.numPredict || '';
+}
+
 function _savedCtx() {
   try { return +localStorage.getItem('ctx') || 0; } catch (e) { return 0; }
 }
@@ -857,6 +947,8 @@ function updateCtxIndicator() {
   }
   const inp = document.getElementById('ctx-fixed-input');
   if (inp && document.activeElement !== inp) inp.value = state.smartCtx ? '' : state.fixedCtx;
+  const pin = document.getElementById('predict-input');
+  if (pin && document.activeElement !== pin) pin.value = state.numPredict || '';
 }
 
 function toggleCtxMode() {
@@ -1057,7 +1149,7 @@ function renderChatMessages() {
           <div class="msg-copy-group">
             <button class="msg-copy" onclick="copyMsgRaw(${i})" title="${t('copy_raw')}">MD</button>
             <button class="msg-copy" onclick="downloadMsgMd(${i})" title="${t('download_md')}">&#128190;</button>
-            <button class="msg-copy" onclick="copyMsgFmt(${i})" title="${t('copy_fmt')}">&#128203;</button>
+            <button class="msg-copy" onclick="copyMsgFmt(${i})" title="${t('copy_fmt')}">${COPY_ICON}</button>
             <button class="msg-copy" onclick="khorsInsertMsg(${i})" title="Into the document, at its cursor">&#8594;&#128196;</button>${
               !isUser ? `<button class="msg-copy msg-retry" onclick="retryMsg(${i})" title="${t('retry_msg')}">&#x21bb;</button>` : ''}
             <button class="msg-copy msg-delete" onclick="deleteMsg(${i})" title="${t('delete_msg')}">&#128465;</button>
@@ -1209,7 +1301,8 @@ async function sendChat() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, messages: toSend, stream: true,
-        ...(state.smartCtx ? {} : { num_ctx: state.fixedCtx }) }),
+        ...(state.smartCtx ? {} : { num_ctx: state.fixedCtx }),
+        ...(state.numPredict ? { num_predict: state.numPredict } : {}) }),
       signal: state.abortCtrl.signal,
     });
 
@@ -2257,7 +2350,12 @@ const _HLJS_LANG = {
   swift:'swift', cpp:'cpp', c:'c', h:'c', r:'r',
   sh:'bash', bash:'bash', zsh:'bash',
   css:'css', scss:'css', html:'html', htm:'html', xml:'xml',
-  json:'json', yaml:'yaml', yml:'yaml', toml:'toml', sql:'sql', md:'markdown',
+  json:'json', yaml:'yaml', yml:'yaml', toml:'ini', sql:'sql', md:'markdown',
+  mjs:'javascript', cjs:'javascript', kts:'kotlin', hpp:'cpp', cc:'cpp', cxx:'cpp', hh:'cpp', m:'objectivec',
+  pl:'perl', lua:'lua', ini:'ini', cfg:'ini', conf:'ini', properties:'ini', diff:'diff', patch:'diff',
+  mk:'makefile', vue:'xml', svelte:'xml', svg:'xml', less:'less', graphql:'graphql', gql:'graphql',
+  vb:'vbnet', ps1:'powershell', psm1:'powershell', bat:'dos', cmd:'dos', dockerfile:'dockerfile',
+  shell:'bash', console:'plaintext',
 };
 
 function _fileViewMode(mode) {
@@ -3169,7 +3267,7 @@ async function sysShutdown() {
 function khorsOpen(path) {
   if (!window.Khors) { showToast('khors is not installed (pip install khors)'); return; }
   state.khorsInChat = false;
-  Khors.open({ path, base: '/khors', lang: state.lang, model: getModel(), onSaved: () => refreshFiles() })
+  Khors.open({ path, base: '/khors', lang: state.lang, model: getModel(), authKey: 'vyrii_creds', onSaved: () => refreshFiles() })
     .then(_chatDocChanged);
 }
 
@@ -3229,6 +3327,7 @@ function khorsChatOpen(path, then) {
   if (Khors.isOpen() && Khors.path() === path) { state.khorsInChat = true; _chatDocChanged(); if (then) then(); return; }
   Khors.open({
     path, base: '/khors', lang: state.lang, model: getModel, push: true, context: _khorsCtx,
+    authKey: 'vyrii_creds',
     onSaved: p => { khorsLinkDoc(p); if (state.filesLoaded) refreshFiles(); },
     onChange: _chatDocChanged,
     onClose: () => { state.khorsInChat = false; _chatDocChanged(); },

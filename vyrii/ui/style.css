@@ -457,6 +457,25 @@ a:hover { text-decoration: underline; }
   line-height: 1.5;
 }
 .msg-row.user .bubble pre { background: rgba(0,0,0,.2); border-color: rgba(255,255,255,.1); }
+/* highlighted code (highlight.js): the bubble's own background, the theme's text colour for what has no token */
+.bubble pre .hljs, .result-box pre .hljs { background: transparent; padding: 0; color: inherit; }
+/* a code block: the fence's label (```python, ```src/main.ts) and the copy button in the top corner */
+.code-wrap { position: relative; }
+.code-wrap > pre.code-block { padding-top: 24px; }
+.code-wrap[data-label]::before {
+  content: attr(data-label); position: absolute; top: 12px; right: 38px; z-index: 1;
+  font-size: 10.5px; opacity: .55; font-family: system-ui, sans-serif; pointer-events: none;
+  max-width: calc(100% - 50px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.code-copy {
+  position: absolute; top: 12px; right: 8px; z-index: 2;
+  background: transparent; border: 1px solid transparent; border-radius: 4px;
+  color: var(--text-muted, #8aa); cursor: pointer; font-size: 12px; line-height: 1; padding: 2px 4px;
+  opacity: .5; transition: opacity .2s, border-color .2s;
+}
+.copy-icon { display: block; }
+.msg-copy .copy-icon { width: 12px; height: 12px; margin: 1px 0; }
+.code-wrap:hover .code-copy { opacity: 1; border-color: var(--border, #2a4050); }
 .bubble code {
   font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
   font-size: 12.5px;

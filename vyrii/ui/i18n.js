@@ -1,5 +1,8 @@
 const I18N = {
   en: {
+    predict: 'Answer max',
+    no_limit: 'no limit',
+    predict_title: 'num_predict: the most tokens the model writes in one answer (thinking included). Empty = no limit. Too small and the answer is cut off.',
     att_from_pc: "From this computer", att_from_server: "Uploaded earlier", att_filter_ph: "Filter…", att_server_empty: "No files uploaded yet", att_unread: "File not read: ",
     attach_title: 'Attach files (text, PDF, Word, Excel, PowerPoint, images)', att_wait: 'Wait until the files are uploaded', att_failed: 'Upload failed: ', att_no_vision: 'This model does not see images — pick a vision model (e.g. gemma3, qwen2.5vl, moondream)', att_missing: 'file not found',
     logo: 'V Y R I I', tagline: 'local AI tools',
@@ -200,6 +203,9 @@ const I18N = {
     role_warn_cut: 'Role "{name}" is ~{actual} tokens but autocut\'s "first" budget is only {first} — it may get cut mid-chat. Raise autocut_first in Settings or shorten the role.',
   },
   uk: {
+    predict: 'Макс. відповідь',
+    no_limit: 'без обмеж.',
+    predict_title: 'num_predict: найбільше токенів, які модель пише в одній відповіді (з міркуваннями). Порожньо = без обмеження. Замало — відповідь обріжеться.',
     att_from_pc: "З комп'ютера", att_from_server: "Закачані раніше", att_filter_ph: "Фільтр…", att_server_empty: "Ще немає закачаних файлів", att_unread: "Файл не прочитано: ",
     attach_title: 'Додати файли (текст, PDF, Word, Excel, PowerPoint, картинки)', att_wait: 'Зачекай, файли ще закачуються', att_failed: 'Не вдалося закачати: ', att_no_vision: 'Ця модель не бачить картинок — обери vision-модель (напр. gemma3, qwen2.5vl, moondream)', att_missing: 'файл не знайдено',
     logo: 'В И Р І Й', tagline: 'локальні ШІ інструменти',
@@ -392,6 +398,9 @@ const I18N = {
     role_warn_cut: 'Роль "{name}" займає ~{actual} токенів, а бюджет autocut "first" — лише {first} — її може вирізати посеред чату. Збільшіть autocut_first у Налаштуваннях або скоротіть роль.',
   },
   de: {
+    predict: 'Antwort max',
+    no_limit: 'keine Grenze',
+    predict_title: 'num_predict: die meisten Tokens, die das Modell in einer Antwort schreibt (Nachdenken inbegriffen). Leer = keine Grenze. Zu klein, und die Antwort wird abgeschnitten.',
     att_from_pc: "Von diesem Computer", att_from_server: "Früher hochgeladen", att_filter_ph: "Filter…", att_server_empty: "Noch keine Dateien hochgeladen", att_unread: "Datei nicht gelesen: ",
     attach_title: 'Dateien anhängen (Text, PDF, Word, Excel, PowerPoint, Bilder)', att_wait: 'Warte, bis die Dateien hochgeladen sind', att_failed: 'Hochladen fehlgeschlagen: ', att_no_vision: 'Dieses Modell sieht keine Bilder — wähle ein Vision-Modell (z. B. gemma3, qwen2.5vl, moondream)', att_missing: 'Datei nicht gefunden',
     logo: 'V Y R I I', tagline: 'lokale KI-Werkzeuge',
@@ -560,6 +569,9 @@ const I18N = {
     role_warn_cut: 'Rolle "{name}" hat ~{actual} Token, aber das Autocut-"first"-Budget beträgt nur {first} — sie könnte mitten im Chat abgeschnitten werden. Erhöhe autocut_first in den Einstellungen oder kürze die Rolle.',
   },
   fr: {
+    predict: 'Réponse max',
+    no_limit: 'sans limite',
+    predict_title: 'num_predict : le plus de tokens que le modèle écrit dans une réponse (réflexion comprise). Vide = sans limite. Trop petit, la réponse est coupée.',
     att_from_pc: "Depuis cet ordinateur", att_from_server: "Envoyés auparavant", att_filter_ph: "Filtrer…", att_server_empty: "Aucun fichier envoyé", att_unread: "Fichier non lu : ",
     attach_title: 'Joindre des fichiers (texte, PDF, Word, Excel, PowerPoint, images)', att_wait: 'Attendez la fin de l’envoi des fichiers', att_failed: 'Échec de l’envoi : ', att_no_vision: 'Ce modèle ne voit pas les images — choisissez un modèle vision (ex. gemma3, qwen2.5vl, moondream)', att_missing: 'fichier introuvable',
     logo: 'V Y R I I', tagline: 'outils IA locaux',
@@ -723,6 +735,9 @@ const I18N = {
     role_warn_cut: 'Le rôle "{name}" fait ~{actual} jetons mais le budget "first" d\'autocut n\'est que de {first} — il risque d\'être coupé en cours de conversation. Augmentez autocut_first dans les Paramètres ou raccourcissez le rôle.',
   },
   es: {
+    predict: 'Respuesta máx',
+    no_limit: 'sin límite',
+    predict_title: 'num_predict: el máximo de tokens que el modelo escribe en una respuesta (razonamiento incluido). Vacío = sin límite. Demasiado pequeño y la respuesta se corta.',
     att_from_pc: "Desde este equipo", att_from_server: "Subidos antes", att_filter_ph: "Filtrar…", att_server_empty: "Aún no hay archivos subidos", att_unread: "Archivo no leído: ",
     attach_title: 'Adjuntar archivos (texto, PDF, Word, Excel, PowerPoint, imágenes)', att_wait: 'Espera a que se suban los archivos', att_failed: 'Error al subir: ', att_no_vision: 'Este modelo no ve imágenes — elige un modelo de visión (p. ej. gemma3, qwen2.5vl, moondream)', att_missing: 'archivo no encontrado',
     logo: 'V Y R I I', tagline: 'herramientas IA locales',
@@ -886,6 +901,9 @@ const I18N = {
     role_warn_cut: 'El rol "{name}" tiene ~{actual} tokens pero el presupuesto "first" de autocut es solo {first} — podría cortarse a mitad del chat. Aumenta autocut_first en Ajustes o acorta el rol.',
   },
   pt: {
+    predict: 'Resposta máx',
+    no_limit: 'sem limite',
+    predict_title: 'num_predict: o máximo de tokens que o modelo escreve numa resposta (raciocínio incluído). Vazio = sem limite. Pequeno demais e a resposta é cortada.',
     att_from_pc: "Deste computador", att_from_server: "Enviados antes", att_filter_ph: "Filtrar…", att_server_empty: "Nenhum arquivo enviado ainda", att_unread: "Arquivo não lido: ",
     attach_title: 'Anexar arquivos (texto, PDF, Word, Excel, PowerPoint, imagens)', att_wait: 'Aguarde o envio dos arquivos', att_failed: 'Falha no envio: ', att_no_vision: 'Este modelo não vê imagens — escolha um modelo de visão (ex. gemma3, qwen2.5vl, moondream)', att_missing: 'arquivo não encontrado',
     logo: 'V Y R I I', tagline: 'ferramentas de IA locais',

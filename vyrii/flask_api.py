@@ -211,9 +211,11 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
             if request.path == "/vyrii/auth/logout":
                 return Response("", 401, {"WWW-Authenticate": 'Basic realm="vyrii"'})
             # the page and its static files (khors's drawer script and style included: a <script src> sends no
-            # Authorization header); every data route stays behind the password
+            # Authorization header); khors's editor page /khors/ too (a static page with no data — ↗ opens a file
+            # there in a tab of its own, its requests carry the login from sessionStorage); every data route stays
+            # behind the password
             if (request.method == "OPTIONS" or request.path.startswith("/ui") or request.path == "/"
-                    or request.path.startswith("/khors/static/")):
+                    or request.path.startswith("/khors/static/") or request.path == "/khors/"):
                 return None
             exp_user, exp_pass = _read_auth_cfg()
             hdr = request.headers.get("Authorization", "")
@@ -294,6 +296,13 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
         use_backend = m_backend or backend
 
         num_ctx = body.get("num_ctx") or smart_ctx(messages)
+        # the most tokens the answer may take (the chat's "Answer max"; OpenAI clients send max_tokens);
+        # none = no limit from vyrii, as before
+        try:
+            num_predict = int(body.get("num_predict") or body.get("max_tokens") or 0)
+        except (TypeError, ValueError):
+            num_predict = 0
+        gen_opts = {"num_predict": num_predict} if num_predict > 0 else None
 
         host_label = use_url.replace("http://", "").replace("https://", "")
 
@@ -304,7 +313,8 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
                 rid = _stats.record_start(host_label, m_name)
                 try:
                     for chunk in stream_chat(messages, m_name, use_url,
-                                             num_ctx=num_ctx, backend=use_backend, timeout=timeout):
+                                             num_ctx=num_ctx, backend=use_backend, timeout=timeout,
+                                             options=gen_opts):
                         data = {
                             "id": cid, "object": "chat.completion.chunk",
                             "created": created, "model": raw_model,
@@ -329,7 +339,8 @@ def create_app(base_url: str = DEFAULT_OLLAMA, backend: str = BACKEND_OLLAMA,
             pass
         rid = _stats.record_start(host_label, m_name)
         try:
-            full = complete(messages, m_name, use_url, num_ctx=num_ctx, backend=use_backend, timeout=timeout)
+            full = complete(messages, m_name, use_url, num_ctx=num_ctx, backend=use_backend, timeout=timeout,
+                            options=gen_opts)
         finally:
             _stats.record_end(rid)
             _stats.auto_release_host(host_label)
