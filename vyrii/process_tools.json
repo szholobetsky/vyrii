@@ -13,7 +13,7 @@
   "tools": [
     {"name": "alkonost", "label": "alkonost — task board of 1bcoder plans",
      "exe": "alkonost", "args": ["--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8090},
-    {"name": "simargl", "label": "simargl ui — semantic search, triangulation",
+    {"name": "simargl", "label": "simargl ui — semantic search",
      "exe": "simargl", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8099},
     {"name": "gamayun", "label": "gamayun ui — statistical ontology",
      "exe": "gamayun", "args": ["ui", "--port", "{port}", "--bind", "{host}"], "port": 8095},
@@ -21,7 +21,7 @@
      "exe": "svitovyd", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8097},
     {"name": "mokosh", "label": "mokosh ui — dataset: setup, ingest, status",
      "exe": "mokosh", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8093},
-    {"name": "magura", "label": "magura ui — a term through the code: triangulation, trace by layers",
+    {"name": "magura", "label": "magura ui — a term through the code: consensus, trace by layers",
      "exe": "magura", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8092},
     {"name": "boyan", "label": "boyan ui — the project's own words: search, concepts map, build",
      "exe": "boyan", "args": ["ui", "--port", "{port}", "--bind", "{host}", "--root", "{root}"], "port": 8094},
